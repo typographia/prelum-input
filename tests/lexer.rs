@@ -14,9 +14,9 @@ use prelum_input::{BytesSource, Catcode, CatcodeTable, Cs, Lexer, State, Token};
 
 /// A space token.  Rendered as U+2423 so that it is visible in a diff.
 const SP: &str = "\u{2423}";
-/// The `\\par` control sequence.
+/// The `\par` control sequence.
 const PAR: &str = "\\par";
-/// The endline character used as a control-sequence name (`\\^^M`).
+/// The endline character used as a control-sequence name (`\^^M`).
 const CTRL_M: &str = "\\<CR>";
 
 fn lexer(src: &[u8]) -> Lexer {
@@ -354,7 +354,7 @@ fn rule_success_blank_line_is_par() {
     assert_eq!(toks("a\n\nb"), ["a", SP, PAR, "b", SP]);
     assert_eq!(toks("\n"), [PAR]);
 
-    // A blank line produces the control sequence `\\par`, not a separate kind
+    // A blank line produces the control sequence `\par`, not a separate kind
     // of token: it is the same token as typing it.
     let mut lx = lexer(b"\n");
     let par = lx.par_cs();
@@ -472,7 +472,7 @@ fn rule_success_active_character_is_deferred() {
 
 #[test]
 fn rule_failure_active_character_is_deferred_1() {
-    // `\\~` is a control symbol, and it is a different token from the active
+    // `\~` is a control symbol, and it is a different token from the active
     // character: different namespaces.
     let (tokens, lx) = lex("\\~");
     assert_eq!(render(&lx, tokens[0]), "\\~");
@@ -588,7 +588,7 @@ fn cs_name_is_one_other_character() {
 
 #[test]
 fn cs_name_control_space() {
-    // `\\ ` is a name, and like a letter name it is followed by skipped blanks.
+    // `\ ` is a name, and like a letter name it is followed by skipped blanks.
     assert_eq!(toks("\\ a"), ["\\ ", "a", SP]);
     let (tokens, lx) = lex("\\ ");
     match tokens.as_slice() {
@@ -599,15 +599,15 @@ fn cs_name_control_space() {
 
 #[test]
 fn cs_name_backslash_at_end_of_line_is_control_m() {
-    // The endline character is in the buffer, so `\\` at the end of a line
-    // names it.  This is how `\\^^M` is written.
+    // The endline character is in the buffer, so `\` at the end of a line
+    // names it.  This is how `\^^M` is written.
     assert_eq!(toks("a\\\nb"), ["a", CTRL_M, "b", SP]);
 }
 
 #[test]
 fn cs_name_single_character_is_not_the_hashed_name() {
-    // `\\a` is single_base+'a'; `\\csname a\\endcsname` is a hashed "a".
-    // They are different control sequences, and `\\ifx` can tell.
+    // `\a` is single_base+'a'; `\csname a\endcsname` is a hashed "a".
+    // They are different control sequences, and `\ifx` can tell.
     let mut lx = lexer(b"\\a \\ab");
     let single = lx.next_token().expect("\\a");
     let multi = lx.next_token().expect("\\ab");
@@ -623,7 +623,7 @@ fn cs_name_single_character_is_not_the_hashed_name() {
 
 #[test]
 fn cs_name_caret_reduction_extends_a_name() {
-    // ^^41 is 'A', a letter, so the name continues: `\\Ax`.  The endline
+    // ^^41 is 'A', a letter, so the name continues: `\Ax`.  The endline
     // character is still skipped after a control sequence, so no space token.
     assert_eq!(toks("\\^^41x"), ["\\Ax"]);
     // A reduction inside a run of letters is spliced in.
@@ -632,7 +632,7 @@ fn cs_name_caret_reduction_extends_a_name() {
     assert_eq!(toks("\\ab^^21c"), ["\\ab", "!", "c", SP]);
 
     // A single character after reduction stays in the single-character
-    // namespace: `\\^^41` is `\\A`.
+    // namespace: `\^^41` is `\A`.
     let mut lx = lexer(b"\\^^41 \\A");
     let reduced = lx.next_token().expect("\\^^41");
     let typed = lx.next_token().expect("\\A");

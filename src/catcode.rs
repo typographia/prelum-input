@@ -3,14 +3,14 @@
 //! The numeric values are TeX's (`tex.web:4088` gives `max_char_code=15`, and
 //! the order matches the `cat_code` initialisation at `tex.web:4838`).  They are
 //! load-bearing: the tokenizer's state machine indexes a 48-way switch with
-//! `state + catcode`, and `\\catcode` itself is a numeric primitive, so a
+//! `state + catcode`, and `\catcode` itself is a numeric primitive, so a
 //! document can assign any of 0..=15 and expect the engine to behave.
 
 /// A character's category code.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(u8)]
 pub enum Catcode {
-    /// 0 — `\\`: starts a control sequence.
+    /// 0 — `\`: starts a control sequence.
     Escape = 0,
     /// 1 — `{`.
     BeginGroup = 1,
@@ -88,7 +88,7 @@ impl Catcode {
 /// The 256-entry category table, indexed by byte.
 ///
 /// This is TeX's `cat_code` array (`tex.web:4746`), which is part of `eqtb` and
-/// therefore grouped, saved and restored by `\\begingroup`.
+/// therefore grouped, saved and restored by `\begingroup`.
 #[derive(Clone)]
 pub struct CatcodeTable {
     codes: [Catcode; 256],
@@ -155,7 +155,7 @@ impl CatcodeTable {
 
     /// A digest of the whole table, for the token cache key.
     ///
-    /// `\\catcode` can change between two otherwise identical reads of the same
+    /// `\catcode` can change between two otherwise identical reads of the same
     /// bytes, so a cached token list is only valid for one table state.
     #[must_use]
     pub fn digest(&self) -> u64 {

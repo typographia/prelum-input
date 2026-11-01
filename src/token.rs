@@ -10,8 +10,8 @@ use std::collections::HashMap;
 /// `Vec` indexed by it.  Name lookup happens once, at definition or first use,
 /// and never on the hot path.
 ///
-/// Index 0 is the null control sequence — what `\\` at the end of a line
-/// produces, and what `\\csname\\endcsname` yields when the name is undefined.
+/// Index 0 is the null control sequence — what `\` at the end of a line
+/// produces, and what `\csname\endcsname` yields when the name is undefined.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Cs(u32);
 
@@ -34,7 +34,7 @@ impl Cs {
 /// sequence it names.  TeX makes the conversion inside `get_next`
 /// (`tex.web:7395`) because it has `eqtb` there; the two live in different
 /// namespaces (an active `~` is `active_base+"~"`, which is not the same
-/// location as `\\~`), so L1 — where both namespaces exist — is the right place
+/// location as `\~`), so L1 — where both namespaces exist — is the right place
 /// to make it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Token {
@@ -80,11 +80,11 @@ pub type Spanned = (Token, SourceSpan);
 /// is its single character.
 ///
 /// There are two namespaces, because TeX has two.  A name scanned from the input
-/// as one character — `\\a`, `\\~`, `\\ ` — is `single_base+c`
+/// as one character — `\a`, `\~`, `\ ` — is `single_base+c`
 /// (`tex.web:7430`); a name of two or more letters is hashed by `id_lookup`
-/// (`tex.web:7470`).  The two never collide, and `\\csname` can only create
-/// hashed names, so `\\csname a\\endcsname` is **not** `\\a` and
-/// `\\ifx` must be able to tell.  Merging them would silently change the
+/// (`tex.web:7470`).  The two never collide, and `\csname` can only create
+/// hashed names, so `\csname a\endcsname` is **not** `\a` and
+/// `\ifx` must be able to tell.  Merging them would silently change the
 /// meaning of every such test, which is why `intern_single` exists.
 pub struct Interner {
     names: Vec<Box<[u8]>>,

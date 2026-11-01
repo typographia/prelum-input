@@ -1,9 +1,9 @@
 //! The tokenizer.
 //!
 //! This is `get_next` (`tex.web:7237`) without the parts that belong to later
-//! layers: no macro bodies, no `\\expandafter`, no eqtb lookup.  It turns bytes
+//! layers: no macro bodies, no `\expandafter`, no eqtb lookup.  It turns bytes
 //! into tokens and tracks the three-state machine that decides where spaces,
-//! `\\par` and control-sequence names come from.
+//! `\par` and control-sequence names come from.
 //!
 //! It also owns the *input stack* (`tex.web:6946`): a level is either a file,
 //! read a line at a time, or a token list, which is what a macro call pushes.
@@ -81,7 +81,7 @@ impl Lexer {
     #[must_use]
     pub fn new(catcodes: CatcodeTable) -> Self {
         let mut interner = Interner::new();
-        // `\\par` is hashed, not a control symbol: three letters.
+        // `\par` is hashed, not a control symbol: three letters.
         let par = interner.intern_multi(b"par");
         Self {
             catcodes,
@@ -98,7 +98,7 @@ impl Lexer {
     }
 
     /// Push a file.  The most recently pushed level is read first, which is
-    /// what makes `\\input` work.
+    /// what makes `\input` work.
     pub fn push(&mut self, source: Box<dyn Source>) {
         let id = SourceId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
@@ -113,7 +113,7 @@ impl Lexer {
     }
 
     /// Push a token list — a macro body, or a token put back by
-    /// `\\expandafter`.  `begin_token_list` (`tex.web:6971`).
+    /// `\expandafter`.  `begin_token_list` (`tex.web:6971`).
     pub fn push_tokens(&mut self, list: Vec<Spanned>) {
         self.levels.push(Level::Tokens(TokenLevel {
             list,
@@ -161,7 +161,7 @@ impl Lexer {
         self.par
     }
 
-    /// `\\endlinechar`: the character appended to every line, or `None` for
+    /// `\endlinechar`: the character appended to every line, or `None` for
     /// none (`tex.web:4900`).
     #[must_use]
     pub fn endlinechar(&self) -> Option<u8> {
@@ -328,7 +328,7 @@ impl Lexer {
     ///
     /// Braces are counted here as well as in the file path, so that the
     /// `align_state` invariant holds across a macro call.  TeX counts them in
-    /// `back_input` instead; the two agree until `\\halign` exists (M2), and
+    /// `back_input` instead; the two agree until `\halign` exists (M2), and
     /// that is where this has to be re-checked.
     fn step_token_level(&mut self) -> Step {
         let Some(Level::Tokens(lv)) = self.levels.last_mut() else {
@@ -429,8 +429,8 @@ impl Lexer {
         if lv.loc >= lv.limit {
             // A backslash with nothing after it: the null control sequence
             // (tex.web:7417).  With an endline character in the buffer this is
-            // unreachable — `\\` at the end of a line names the endline
-            // character, which is how `\\^^M` is written.
+            // unreachable — `\` at the end of a line names the endline
+            // character, which is how `\^^M` is written.
             *span = SourceSpan::new(
                 lv.id,
                 lv.line_start.saturating_add(u32::try_from(at).unwrap_or(0)),
@@ -509,8 +509,8 @@ fn reduce_at(
 ///
 /// A name is a maximal run of letters, or exactly one other character.  `^^`
 /// codes are reduced in place and the name is rescanned from the start, which is
-/// why this is a loop over the buffer rather than a single pass: `\\^^41x` is
-/// `\\Ax`, and `\\ab^^21` — `^^21` is `!` — is `\\ab` followed by `!`.
+/// why this is a loop over the buffer rather than a single pass: `\^^41x` is
+/// `\Ax`, and `\ab^^21` — `^^21` is `!` — is `\ab` followed by `!`.
 fn scan_name(
     buf: &mut Vec<u8>,
     limit: &mut usize,
@@ -521,7 +521,7 @@ fn scan_name(
     loop {
         let first = buf[start];
         let cat = catcodes.get(first);
-        // tex.web:7421: letters and the space of `\\ ` are followed by blanks
+        // tex.web:7421: letters and the space of `\ ` are followed by blanks
         // that must be skipped; every other name ends where it ends.
         let state = if matches!(cat, Catcode::Letter | Catcode::Space) {
             State::SkipBlanks
