@@ -1,0 +1,159 @@
+//! Tokens and control-sequence identity.
+
+use crate::catcode::Catcode;
+use std::collections::HashMap;
+
+/// A control sequence, interned to a dense index.
+///
+/// Spec §7.3: a control sequence is a `u32`, and the equivalence table is a
+/// `Vec` indexed by it.  Name lookup happens once, at definition or first use,
+/// and never on the hot path.
+///
+/// Index 0 is the null control sequence — what `\\` at the end of a line
+/// produces, and what `\\csname\\endcsname` yields when the name is undefined.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Cs(u32);
+
+impl Cs {
+    pub const NULL: Self = Self(0);
+
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// A token.
+///
+/// TeX packs this into a `halfword` with `cs_token_flag`; an enum is clearer and
+/// costs four bytes.  `Param` is not produced by the tokenizer — it appears when
+/// a macro body is scanned, where `#1` becomes a parameter token.
+///
+/// An active character is returned as `Char(c, Active)`, not as the control
+/// sequence it names.  TeX makes the conversion inside `get_next`
+/// (`tex.web:7395`) because it has `eqtb` there; the two live in different
+/// namespaces (an active `~` is `active_base+"~"`, which is not the same
+/// location as `\\~`), so L1 — where both namespaces exist — is the right place
+/// to make it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Token {
+    /// A character with the catcode it had when it was read.
+    Char(u8, Catcode),
+    /// A control sequence.
+    Cs(Cs),
+    /// `#1`..`#9`, and `##` as `Param(0)`.
+    Param(u8),
+}
+
+impl Token {
+    #[must_use]
+    pub const fn catcode(self) -> Option<Catcode> {
+        match self {
+            Self::Char(_, c) => Some(c),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_char(self) -> Option<u8> {
+        match self {
+            Self::Char(c, _) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+/// The control-sequence name table.
+///
+/// Names are byte strings: a multiletter name is its letters, a control symbol
+/// is its single character.
+///
+/// There are two namespaces, because TeX has two.  A name scanned from the input
+/// as one character — `\\a`, `\\~`, `\\ ` — is `single_base+c`
+/// (`tex.web:7430`); a name of two or more letters is hashed by `id_lookup`
+/// (`tex.web:7470`).  The two never collide, and `\\csname` can only create
+/// hashed names, so `\\csname a\\endcsname` is **not** `\\a` and
+/// `\\ifx` must be able to tell.  Merging them would silently change the
+/// meaning of every such test, which is why `intern_single` exists.
+pub struct Interner {
+    names: Vec<Box<[u8]>>,
+    single: [Option<Cs>; 256],
+    multi: HashMap<Box<[u8]>, Cs>,
+}
+
+impl Default for Interner {
+    fn default() -> Self {
+        // `[None; 256]` rather than a derived `Default`: arrays only derive it up
+        // to 32 elements.
+        Self {
+            names: Vec::new(),
+            single: [None; 256],
+            multi: HashMap::new(),
+        }
+    }
+}
+
+impl Interner {
+    #[must_use]
+    pub fn new() -> Self {
+        let mut this = Self::default();
+        // Cs::NULL, the empty name.
+        this.intern_multi(b"");
+        this
+    }
+
+    /// The id for a name of one character, allocating one if necessary.
+    pub fn intern_single(&mut self, ch: u8) -> Cs {
+        if let Some(cs) = self.single[ch as usize] {
+            return cs;
+        }
+        let cs = self.alloc(vec![ch].into());
+        self.single[ch as usize] = Some(cs);
+        cs
+    }
+
+    /// The id for a name of two or more characters — the hashed namespace.
+    pub fn intern_multi(&mut self, name: &[u8]) -> Cs {
+        if let Some(&cs) = self.multi.get(name) {
+            return cs;
+        }
+        let boxed: Box<[u8]> = name.into();
+        let cs = self.alloc(boxed.clone());
+        self.multi.insert(boxed, cs);
+        cs
+    }
+
+    /// The id for a name, choosing the namespace the way `get_next` does: a
+    /// name of one character is a control symbol, anything longer is hashed.
+    pub fn intern(&mut self, name: &[u8]) -> Cs {
+        match name {
+            [ch] => self.intern_single(*ch),
+            _ => self.intern_multi(name),
+        }
+    }
+
+    fn alloc(&mut self, name: Box<[u8]>) -> Cs {
+        let cs =
+            Cs(u32::try_from(self.names.len()).expect("more than 4 billion control sequences"));
+        self.names.push(name);
+        cs
+    }
+
+    /// The name of `cs`, or the empty string for `Cs::NULL`.
+    #[must_use]
+    pub fn name(&self, cs: Cs) -> &[u8] {
+        self.names.get(cs.0 as usize).map_or(b"", |n| n)
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+}
+
+// PORT STATUS: confidence=high todos=0 spec=none (identity, not behaviour)
