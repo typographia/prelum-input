@@ -39,6 +39,10 @@ struct FileLevel {
     /// differ by one, and every guard below is written for this convention.
     limit: usize,
     line_start: u32,
+    /// How many lines of this file have been read: TeX's `line`
+    /// (`tex.web:6892`), which `\inputlineno` reports.  It is 1 while the
+    /// first line is being read.
+    line: u32,
     id: SourceId,
 }
 
@@ -108,6 +112,7 @@ impl Lexer {
             loc: 0,
             limit: 0,
             line_start: 0,
+            line: 0,
             id,
         }));
     }
@@ -163,6 +168,22 @@ impl Lexer {
 
     /// `\endlinechar`: the character appended to every line, or `None` for
     /// none (`tex.web:4900`).
+    /// The line of the innermost file being read, which is what
+    /// `\inputlineno` reports.  A token list does not have a line of its
+    /// own: `\inputlineno` inside a macro body is the line of the file that
+    /// called it.
+    #[must_use]
+    pub fn line(&self) -> u32 {
+        self.levels
+            .iter()
+            .rev()
+            .find_map(|l| match l {
+                Level::File(f) => Some(f.line),
+                Level::Tokens(_) => None,
+            })
+            .unwrap_or(0)
+    }
+
     #[must_use]
     pub fn endlinechar(&self) -> Option<u8> {
         self.endlinechar
@@ -384,6 +405,7 @@ impl Lexer {
         match lv.source.read_line(&mut lv.buf) {
             Ok(Some(start)) => {
                 lv.line_start = start;
+                lv.line += 1;
                 lv.loc = 0;
                 lv.limit = lv.buf.len();
                 if let Some(e) = endlinechar {
