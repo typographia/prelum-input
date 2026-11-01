@@ -1,9 +1,14 @@
 //! The tokenizer.
 //!
 //! This is `get_next` (`tex.web:7237`) without the parts that belong to later
-//! layers: no macros, no `\\expandafter`, no eqtb lookup.  It turns bytes into
-//! tokens and tracks the three-state machine that decides where spaces, `\\par`
-//! and control-sequence names come from.
+//! layers: no macro bodies, no `\\expandafter`, no eqtb lookup.  It turns bytes
+//! into tokens and tracks the three-state machine that decides where spaces,
+//! `\\par` and control-sequence names come from.
+//!
+//! It also owns the *input stack* (`tex.web:6946`): a level is either a file,
+//! read a line at a time, or a token list, which is what a macro call pushes.
+//! The two are the same stack because the order between them matters — a macro
+//! body is consumed before the rest of the line that called it.
 //!
 //! The behaviour is specified in `spec/lexer.allium`; `allium plan` derives the
 //! test matrix from it, and `tests/lexer.rs` answers each obligation by name.
@@ -11,10 +16,10 @@
 use crate::catcode::{Catcode, CatcodeTable};
 use crate::source::Source;
 use crate::span::{SourceId, SourceSpan};
-use crate::token::{Cs, Interner, Token};
+use crate::token::{Cs, Interner, Spanned, Token};
 
-/// TeX's `state` (`tex.web:6517`), minus `token_list`, which belongs to the
-/// expansion layer: here we only ever read from a file.
+/// TeX's `state` (`tex.web:6517`), minus `token_list`, which is a property of
+/// the input level here rather than of the state machine.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
     /// At the start of a line: nothing but spaces seen since the last one.
@@ -25,7 +30,7 @@ pub enum State {
     SkipBlanks,
 }
 
-struct Level {
+struct FileLevel {
     source: Box<dyn Source>,
     buf: Vec<u8>,
     loc: usize,
@@ -34,8 +39,29 @@ struct Level {
     /// differ by one, and every guard below is written for this convention.
     limit: usize,
     line_start: u32,
-    endlinechar: Option<u8>,
     id: SourceId,
+}
+
+struct TokenLevel {
+    list: Vec<Spanned>,
+    pos: usize,
+    /// The state to restore when the list is exhausted: `push_input` saves
+    /// `cur_input` whole, and `state` is part of it (`tex.web:6946`).
+    saved_state: State,
+}
+
+enum Level {
+    File(FileLevel),
+    Tokens(TokenLevel),
+}
+
+/// What one step over the top input level did.
+enum Step {
+    Token(Token),
+    /// A token list was exhausted and popped.
+    Popped,
+    /// The top level is a file: the caller reads from it.
+    NotList,
 }
 
 /// Bytes to tokens.
@@ -47,6 +73,7 @@ pub struct Lexer {
     align_state: i32,
     par: Cs,
     span: SourceSpan,
+    endlinechar: Option<u8>,
     next_id: u32,
 }
 
@@ -64,25 +91,35 @@ impl Lexer {
             align_state: 0,
             par,
             span: SourceSpan::SYNTHETIC,
+            // \endlinechar defaults to 13 (tex.web:4900).
+            endlinechar: Some(13),
             next_id: 0,
         }
     }
 
-    /// Push a source.  The most recently pushed source is read first, which is
-    /// what makes `\\input` work when it is implemented.
+    /// Push a file.  The most recently pushed level is read first, which is
+    /// what makes `\\input` work.
     pub fn push(&mut self, source: Box<dyn Source>) {
         let id = SourceId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
-        self.levels.push(Level {
+        self.levels.push(Level::File(FileLevel {
             source,
             buf: Vec::new(),
             loc: 0,
             limit: 0,
             line_start: 0,
-            // \endlinechar defaults to 13 (tex.web:4900).
-            endlinechar: Some(13),
             id,
-        });
+        }));
+    }
+
+    /// Push a token list — a macro body, or a token put back by
+    /// `\\expandafter`.  `begin_token_list` (`tex.web:6971`).
+    pub fn push_tokens(&mut self, list: Vec<Spanned>) {
+        self.levels.push(Level::Tokens(TokenLevel {
+            list,
+            pos: 0,
+            saved_state: self.state,
+        }));
     }
 
     #[must_use]
@@ -124,24 +161,53 @@ impl Lexer {
         self.par
     }
 
-    /// The next token, or `None` when every source is exhausted.
+    /// `\\endlinechar`: the character appended to every line, or `None` for
+    /// none (`tex.web:4900`).
+    #[must_use]
+    pub fn endlinechar(&self) -> Option<u8> {
+        self.endlinechar
+    }
+
+    pub fn set_endlinechar(&mut self, ch: Option<u8>) {
+        self.endlinechar = ch;
+    }
+
+    /// How many levels are on the input stack.
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.levels.len()
+    }
+
+    /// The next token, or `None` when every level is exhausted.
     pub fn next_token(&mut self) -> Option<Token> {
         'restart: loop {
+            // Token lists are read before the file beneath them.
+            loop {
+                match self.step_token_level() {
+                    Step::Token(t) => return Some(t),
+                    Step::Popped => continue,
+                    Step::NotList => break,
+                }
+            }
+
             // A character must be available; if the line is finished, move on.
             loop {
                 match self.levels.last() {
                     None => return None,
-                    Some(lv) if lv.loc < lv.limit => break,
-                    Some(_) => {
+                    Some(Level::File(lv)) if lv.loc < lv.limit => break,
+                    // The file ended and was popped; the level underneath may
+                    // be a token list, so start over.
+                    Some(Level::File(_)) => {
                         if !self.advance_line() {
-                            return None;
+                            continue 'restart;
                         }
                     }
+                    Some(Level::Tokens(_)) => unreachable!("handled above"),
                 }
             }
 
             let (mut ch, at) = {
-                let lv = self.levels.last_mut().expect("checked above");
+                let lv = self.file_mut().expect("checked above");
                 let ch = lv.buf[lv.loc];
                 let at = lv.loc;
                 lv.loc += 1;
@@ -169,7 +235,7 @@ impl Lexer {
                         // again from the top, so `^^5e^41` — `^^5e` is `^` — is
                         // also `A`.
                         if self.caret_expand(at) {
-                            ch = self.levels.last().map_or(ch, |lv| lv.buf[at]);
+                            ch = self.file_ref().map_or(ch, |lv| lv.buf[at]);
                             continue 'reswitch;
                         }
                         self.state = State::MidLine;
@@ -191,10 +257,10 @@ impl Lexer {
                     Catcode::EndLine => match self.state {
                         State::MidLine => {
                             // "a\nb" is "a b".  `state` is deliberately *not*
-                            // set here: TeX leaves it mid_line (tex.web:7331) and
-                            // only the next read of a line sets new_line, so the
-                            // indentation of the following line is a second
-                            // space.  "a\n b" has two space tokens.
+                            // set here: it becomes new_line one step later, when
+                            // the exhausted line is replaced (tex.web:7261), so
+                            // the indentation of the next line is not a second
+                            // space.
                             self.skip_to_eol();
                             return Some(self.emit(Token::Char(b' ', Catcode::Space), at));
                         }
@@ -244,13 +310,54 @@ impl Lexer {
         }
     }
 
+    fn file_ref(&self) -> Option<&FileLevel> {
+        match self.levels.last() {
+            Some(Level::File(lv)) => Some(lv),
+            _ => None,
+        }
+    }
+
+    fn file_mut(&mut self) -> Option<&mut FileLevel> {
+        match self.levels.last_mut() {
+            Some(Level::File(lv)) => Some(lv),
+            _ => None,
+        }
+    }
+
+    /// Take one token from a token list, or pop an exhausted one.
+    ///
+    /// Braces are counted here as well as in the file path, so that the
+    /// `align_state` invariant holds across a macro call.  TeX counts them in
+    /// `back_input` instead; the two agree until `\\halign` exists (M2), and
+    /// that is where this has to be re-checked.
+    fn step_token_level(&mut self) -> Step {
+        let Some(Level::Tokens(lv)) = self.levels.last_mut() else {
+            return Step::NotList;
+        };
+        if lv.pos >= lv.list.len() {
+            let saved = lv.saved_state;
+            self.levels.pop();
+            self.state = saved;
+            return Step::Popped;
+        }
+        let (token, span) = lv.list[lv.pos];
+        lv.pos += 1;
+        match token {
+            Token::Char(b'{', Catcode::BeginGroup) => self.align_state += 1,
+            Token::Char(b'}', Catcode::EndGroup) => self.align_state -= 1,
+            _ => {}
+        }
+        self.span = span;
+        Step::Token(token)
+    }
+
     fn emit(&mut self, token: Token, at: usize) -> Token {
         self.span = self.span_at(at);
         token
     }
 
     fn span_at(&self, at: usize) -> SourceSpan {
-        match self.levels.last() {
+        match self.file_ref() {
             Some(lv) => {
                 let start = lv.line_start.saturating_add(u32::try_from(at).unwrap_or(0));
                 SourceSpan::new(lv.id, start, start.saturating_add(1))
@@ -261,37 +368,36 @@ impl Lexer {
 
     /// `loc := limit+1` in TeX: the rest of the line is gone.
     fn skip_to_eol(&mut self) {
-        if let Some(lv) = self.levels.last_mut() {
+        if let Some(lv) = self.file_mut() {
             lv.loc = lv.limit;
         }
     }
 
+    /// Read the next line of the top file level.  Returns `false` when the file
+    /// ended and the level was popped, which the caller must handle by looking
+    /// at the new top of the stack.
     fn advance_line(&mut self) -> bool {
-        loop {
-            let Self { levels, state, .. } = self;
-            let Some(lv) = levels.last_mut() else {
-                return false;
-            };
-            match lv.source.read_line(&mut lv.buf) {
-                Ok(Some(start)) => {
-                    lv.line_start = start;
-                    lv.loc = 0;
-                    lv.limit = lv.buf.len();
-                    if let Some(e) = lv.endlinechar {
-                        lv.buf.push(e);
-                        lv.limit += 1;
-                    }
-                    // `state:=new_line` before the line is read (tex.web:7261).
-                    *state = State::NewLine;
-                    return true;
+        let endlinechar = self.endlinechar;
+        let Some(lv) = self.file_mut() else {
+            return false;
+        };
+        match lv.source.read_line(&mut lv.buf) {
+            Ok(Some(start)) => {
+                lv.line_start = start;
+                lv.loc = 0;
+                lv.limit = lv.buf.len();
+                if let Some(e) = endlinechar {
+                    lv.buf.push(e);
+                    lv.limit += 1;
                 }
-                // End of this source: pop it and continue with the one below.
-                Ok(None) | Err(_) => {
-                    levels.pop();
-                    if levels.is_empty() {
-                        return false;
-                    }
-                }
+                // `state:=new_line` before the line is read (tex.web:7261).
+                self.state = State::NewLine;
+                true
+            }
+            // End of this file: pop it.  The caller re-examines the stack.
+            Ok(None) | Err(_) => {
+                self.levels.pop();
+                false
             }
         }
     }
@@ -301,7 +407,7 @@ impl Lexer {
         let Self {
             levels, catcodes, ..
         } = self;
-        let Some(lv) = levels.last_mut() else {
+        let Some(Level::File(lv)) = levels.last_mut() else {
             return false;
         };
         let cur = lv.buf[at];
@@ -317,7 +423,7 @@ impl Lexer {
             span,
             ..
         } = self;
-        let Some(lv) = levels.last_mut() else {
+        let Some(Level::File(lv)) = levels.last_mut() else {
             return Token::Cs(Cs::NULL);
         };
         if lv.loc >= lv.limit {
@@ -404,7 +510,7 @@ fn reduce_at(
 /// A name is a maximal run of letters, or exactly one other character.  `^^`
 /// codes are reduced in place and the name is rescanned from the start, which is
 /// why this is a loop over the buffer rather than a single pass: `\\^^41x` is
-/// `\\Ax`, and `\\ab^^21` — `^^21` is `!` — is `\\ab!`.
+/// `\\Ax`, and `\\ab^^21` — `^^21` is `!` — is `\\ab` followed by `!`.
 fn scan_name(
     buf: &mut Vec<u8>,
     limit: &mut usize,

@@ -1,6 +1,7 @@
 //! Tokens and control-sequence identity.
 
 use crate::catcode::Catcode;
+use crate::span::SourceSpan;
 use std::collections::HashMap;
 
 /// A control sequence, interned to a dense index.
@@ -41,7 +42,11 @@ pub enum Token {
     Char(u8, Catcode),
     /// A control sequence.
     Cs(Cs),
-    /// `#1`..`#9`, and `##` as `Param(0)`.
+    /// A parameter reference `#1`..`#9` inside a macro body, numbered 1..=9.
+    ///
+    /// `##` is not a parameter: it is stored as a literal `#` character token,
+    /// which is what TeX does (`tex.web` `scan_macro_body`), and what makes
+    /// substitution a straight copy.
     Param(u8),
 }
 
@@ -62,6 +67,12 @@ impl Token {
         }
     }
 }
+
+/// A token together with the span it came from.
+///
+/// Token lists carry spans because a token that came out of a macro body has no
+/// position on the current line: its position is the one it was written at.
+pub type Spanned = (Token, SourceSpan);
 
 /// The control-sequence name table.
 ///
