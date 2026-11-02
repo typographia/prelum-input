@@ -155,6 +155,12 @@ impl Lexer {
         self.align_state
     }
 
+    /// `init_align` and `init_col` move the counter to ±1000000
+    /// (tex.web:15334).
+    pub fn set_align_state(&mut self, value: i32) {
+        self.align_state = value;
+    }
+
     /// The span of the token most recently returned.
     #[must_use]
     pub fn span(&self) -> SourceSpan {
