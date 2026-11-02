@@ -10,7 +10,7 @@ use std::collections::HashMap;
 /// `Vec` indexed by it.  Name lookup happens once, at definition or first use,
 /// and never on the hot path.
 ///
-/// Index 0 is the null control sequence — what `\` at the end of a line
+/// Index 0 is the null control sequence — what `` at the end of a line
 /// produces, and what `\csname\endcsname` yields when the name is undefined.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Cs(u32);
@@ -154,6 +154,32 @@ impl Interner {
     #[must_use]
     pub fn name(&self, cs: Cs) -> &[u8] {
         self.names.get(cs.0 as usize).map_or(b"", |n| n)
+    }
+
+    /// Every name, in id order, with a flag that is true when it is a control
+    /// symbol -- a name of one character in the `single` namespace.
+    ///
+    /// A name of one character can live in either namespace: `\csname a\endcsname`
+    /// is hashed, so its name is one byte long and its flag is false.  That is
+    /// why the namespace is reported rather than recomputed from the length.
+    pub fn names(&self) -> impl Iterator<Item = (Cs, &[u8], bool)> + '_ {
+        self.names.iter().enumerate().map(move |(i, name)| {
+            let cs = Cs(i as u32);
+            let single = match name.as_ref() {
+                [ch] => self.single[usize::from(*ch)] == Some(cs),
+                _ => false,
+            };
+            (cs, &name[..], single)
+        })
+    }
+
+    /// The id at `index`, if a name has been interned there.
+    ///
+    /// A loader needs this because `Cs` has no public constructor: an index
+    /// from a file is not trusted until it is known to name something.
+    #[must_use]
+    pub fn cs(&self, index: u32) -> Option<Cs> {
+        (usize::try_from(index).ok()? < self.names.len()).then_some(Cs(index))
     }
 
     #[must_use]
