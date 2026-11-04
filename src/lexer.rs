@@ -121,6 +121,28 @@ impl Lexer {
         }));
     }
 
+    /// The tokens of `source`, read to its end, with the input stack and the
+    /// lexer's state left as they were.
+    ///
+    /// `\read` needs a line's tokens without disturbing what it is reading
+    /// (`tex.web:9455`): the line is a source of its own, and its tokens are
+    /// stored unexpanded.
+    pub fn tokens_of(&mut self, source: Box<dyn Source>) -> Vec<Token> {
+        // The stack is set aside, not just counted: next_token carries on
+        // into the level underneath when a file ends, and the tokens of the
+        // file being read must not run into the rest of the document.
+        let saved = std::mem::take(&mut self.levels);
+        let state = self.state;
+        self.push(source);
+        let mut out = Vec::new();
+        while let Some(token) = self.next_token() {
+            out.push(token);
+        }
+        self.levels = saved;
+        self.state = state;
+        out
+    }
+
     /// `\endinput` (`tex.web:7557`): the file being read ends at the next
     /// line boundary.  A token list above it is not affected — TeX's flag is
     /// on the file, so the rest of the macro and of the line still run.
