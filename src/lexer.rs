@@ -158,6 +158,23 @@ impl Lexer {
     /// Push a token list — a macro body, or a token put back by
     /// `\expandafter`.  `begin_token_list` (`tex.web:6971`).
     pub fn push_tokens(&mut self, list: Vec<Spanned>) {
+        // A level whose tokens have all been read would be popped by the
+        // next read anyway; popping it here keeps a macro that expands to
+        // itself from leaving one dead level per expansion on the stack.
+        // TeX does not have the problem: back_input prepends to the
+        // current token list instead of pushing a level (tex.web:3244).
+        loop {
+            let exhausted = match self.levels.last() {
+                Some(Level::Tokens(t)) => t.pos >= t.list.len(),
+                _ => false,
+            };
+            if !exhausted {
+                break;
+            }
+            if let Some(Level::Tokens(t)) = self.levels.pop() {
+                self.state = t.saved_state;
+            }
+        }
         self.levels.push(Level::Tokens(TokenLevel {
             list,
             pos: 0,

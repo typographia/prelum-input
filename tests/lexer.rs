@@ -669,3 +669,18 @@ fn input_stack_endline_character_is_appended() {
     assert_eq!(toks("abc"), ["a", "b", "c", SP]);
     assert_eq!(toks(""), Vec::<String>::new());
 }
+
+#[test]
+fn input_stack_reuses_an_exhausted_list() {
+    // A macro that expands to itself pushes one list per expansion.  The list
+    // on top has been read to its end, so it is popped before the new one goes
+    // on: the stack keeps the depth of the live nesting instead of one dead
+    // level per expansion (TeX prepends to the current list, tex.web:3244).
+    let mut lx = Lexer::new(CatcodeTable::plain());
+    let cs = lx.interner_mut().intern_multi(b"a");
+    let span = prelum_input::SourceSpan::SYNTHETIC;
+    lx.push_tokens(vec![(Token::Cs(cs), span)]);
+    assert_eq!(lx.next_token(), Some(Token::Cs(cs)));
+    lx.push_tokens(vec![(Token::Cs(cs), span)]);
+    assert_eq!(lx.depth(), 1);
+}
