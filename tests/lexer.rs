@@ -44,6 +44,7 @@ fn render(lx: &Lexer, t: Token) -> String {
             name => format!("\\{}", String::from_utf8_lossy(name)),
         },
         Token::Param(n) => format!("#{n}"),
+        Token::DontExpand => String::from("\\notexpanded:"),
     }
 }
 
@@ -118,6 +119,7 @@ fn kind(t: Token) -> &'static str {
         Token::Char(..) => "character",
         Token::Cs(_) => "control_sequence",
         Token::Param(_) => "parameter",
+        Token::DontExpand => "dont_expand",
     }
 }
 
@@ -176,13 +178,16 @@ fn entity_fields_token() {
 
     assert_eq!(Token::Param(1).as_char(), None);
 
-    // The three variants are exhaustive: this match would not compile if a
-    // variant were missing.
-    for t in [t, Token::Cs(Cs::NULL), Token::Param(2)] {
+    // The variants are exhaustive: this match would not compile if one were
+    // missing.  `Param` and `DontExpand` are not produced by the tokenizer
+    // -- the first comes from a macro body, the second from `\noexpand` --
+    // so the spec's `TokenKind` names neither.
+    for t in [t, Token::Cs(Cs::NULL), Token::Param(2), Token::DontExpand] {
         let _ = match t {
             Token::Char(code, cat) => (code, Some(cat)),
             Token::Cs(cs) => (cs.index() as u8, None),
             Token::Param(n) => (n, None),
+            Token::DontExpand => (0, None),
         };
     }
 }

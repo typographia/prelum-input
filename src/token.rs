@@ -48,6 +48,16 @@ pub enum Token {
     /// which is what TeX does (`tex.web` `scan_macro_body`), and what makes
     /// substitution a straight copy.
     Param(u8),
+    /// The marker `\noexpand` puts in front of the token it protects
+    /// (tex.web:7718, `frozen_dont_expand`).
+    ///
+    /// It is a token of its own so that it can be stored in a macro body and
+    /// compared by `\ifx`, as TeX's marker can: the reader takes the token
+    /// after it as it is, without expanding it, and the marker is gone.
+    /// `\edef\x{\noexpand\a}` is `\a`, and `\noexpand\noexpand\a`
+    /// leaves the second `\noexpand` in the body, which is what pdftex
+    /// stores.
+    DontExpand,
 }
 
 impl Token {
