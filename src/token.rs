@@ -159,9 +159,9 @@ impl Interner {
     /// Every name, in id order, with a flag that is true when it is a control
     /// symbol -- a name of one character in the `single` namespace.
     ///
-    /// A name of one character can live in either namespace: `\csname a\endcsname`
-    /// is hashed, so its name is one byte long and its flag is false.  That is
-    /// why the namespace is reported rather than recomputed from the length.
+    /// The namespace is reported rather than recomputed from the length
+    /// because a loader may restore a name into either one, and a name that
+    /// was hashed stays hashed when it is read back.
     pub fn names(&self) -> impl Iterator<Item = (Cs, &[u8], bool)> + '_ {
         self.names.iter().enumerate().map(move |(i, name)| {
             let cs = Cs(i as u32);
