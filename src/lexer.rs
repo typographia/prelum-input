@@ -43,6 +43,9 @@ struct FileLevel {
     /// (`tex.web:6892`), which `\inputlineno` reports.  It is 1 while the
     /// first line is being read.
     line: u32,
+    /// `force_eof`: `\endinput` was read, so the file ends at the next
+    /// line boundary instead of at the next `read_line` (`tex.web:7557`).
+    force_eof: bool,
     id: SourceId,
 }
 
@@ -113,8 +116,21 @@ impl Lexer {
             limit: 0,
             line_start: 0,
             line: 0,
+            force_eof: false,
             id,
         }));
+    }
+
+    /// `\endinput` (`tex.web:7557`): the file being read ends at the next
+    /// line boundary.  A token list above it is not affected — TeX's flag is
+    /// on the file, so the rest of the macro and of the line still run.
+    pub fn end_input(&mut self) {
+        for level in self.levels.iter_mut().rev() {
+            if let Level::File(lv) = level {
+                lv.force_eof = true;
+                return;
+            }
+        }
     }
 
     /// Push a token list — a macro body, or a token put back by
@@ -408,6 +424,12 @@ impl Lexer {
         let Some(lv) = self.file_mut() else {
             return false;
         };
+        // `\endinput` ends the file here, not where the bytes run out: the
+        // rest of the line it was on is still read (tex.web:7557).
+        if lv.force_eof {
+            self.levels.pop();
+            return false;
+        }
         match lv.source.read_line(&mut lv.buf) {
             Ok(Some(start)) => {
                 lv.line_start = start;
