@@ -84,21 +84,39 @@ impl Token {
 /// position on the current line: its position is the one it was written at.
 pub type Spanned = (Token, SourceSpan);
 
+/// The namespace a control-sequence name lives in.
+///
+/// TeX keeps three: single-character control symbols (`single_base`), hashed
+/// names of two or more characters (`hash_base`), and active characters
+/// (`active_base`).  An active `~` is not the control symbol `\~`, so `\let~`
+/// and `\let\~` write to different slots (tex.web:7430).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NameKind {
+    /// A control symbol: `\a`, `\~`, `\ `.
+    Single,
+    /// A hashed name: `\alpha`, and whatever `\csname` makes.
+    Multi,
+    /// An active character, after `\catcode`\~=13.
+    Active,
+}
+
 /// The control-sequence name table.
 ///
 /// Names are byte strings: a multiletter name is its letters, a control symbol
 /// is its single character.
 ///
-/// There are two namespaces, because TeX has two.  A name scanned from the input
-/// as one character — `\a`, `\~`, `\ ` — is `single_base+c`
+/// There are three namespaces, because TeX has three.  A name scanned from the
+/// input as one character — `\a`, `\~`, `\ ` — is `single_base+c`
 /// (`tex.web:7430`); a name of two or more letters is hashed by `id_lookup`
-/// (`tex.web:7470`).  The two never collide, and `\csname` can only create
-/// hashed names, so `\csname a\endcsname` is **not** `\a` and
-/// `\ifx` must be able to tell.  Merging them would silently change the
-/// meaning of every such test, which is why `intern_single` exists.
+/// (`tex.web:7470`); and an active character is `active_base+c`
+/// (`tex.web:7436`).  None of the three collide, and `\csname` can only create
+/// hashed names, so `\csname a\endcsname` is **not** `\a` and `\ifx` must be
+/// able to tell.  Merging them would silently change the meaning of every
+/// such test, which is why `intern_single` and `intern_active` are separate.
 pub struct Interner {
     names: Vec<Box<[u8]>>,
     single: [Option<Cs>; 256],
+    active: [Option<Cs>; 256],
     multi: HashMap<Box<[u8]>, Cs>,
 }
 
@@ -109,6 +127,7 @@ impl Default for Interner {
         Self {
             names: Vec::new(),
             single: [None; 256],
+            active: [None; 256],
             multi: HashMap::new(),
         }
     }
@@ -144,6 +163,18 @@ impl Interner {
         cs
     }
 
+    /// The id for an active character — `active_base+c`, which is not the
+    /// control symbol `\c` even though both are named by one character
+    /// (tex.web:7436).
+    pub fn intern_active(&mut self, ch: u8) -> Cs {
+        if let Some(cs) = self.active[ch as usize] {
+            return cs;
+        }
+        let cs = self.alloc(vec![ch].into());
+        self.active[ch as usize] = Some(cs);
+        cs
+    }
+
     /// The id for a name, choosing the namespace the way `get_next` does: a
     /// name of one character is a control symbol, anything longer is hashed.
     pub fn intern(&mut self, name: &[u8]) -> Cs {
@@ -166,20 +197,20 @@ impl Interner {
         self.names.get(cs.0 as usize).map_or(b"", |n| n)
     }
 
-    /// Every name, in id order, with a flag that is true when it is a control
-    /// symbol -- a name of one character in the `single` namespace.
+    /// Every name, in id order, with the namespace it lives in.
     ///
     /// The namespace is reported rather than recomputed from the length
-    /// because a loader may restore a name into either one, and a name that
-    /// was hashed stays hashed when it is read back.
-    pub fn names(&self) -> impl Iterator<Item = (Cs, &[u8], bool)> + '_ {
+    /// because a loader may restore a name into any one of them, and a name
+    /// that was hashed stays hashed when it is read back.
+    pub fn names(&self) -> impl Iterator<Item = (Cs, &[u8], NameKind)> + '_ {
         self.names.iter().enumerate().map(move |(i, name)| {
             let cs = Cs(i as u32);
-            let single = match name.as_ref() {
-                [ch] => self.single[usize::from(*ch)] == Some(cs),
-                _ => false,
+            let kind = match name.as_ref() {
+                [ch] if self.active[usize::from(*ch)] == Some(cs) => NameKind::Active,
+                [ch] if self.single[usize::from(*ch)] == Some(cs) => NameKind::Single,
+                _ => NameKind::Multi,
             };
-            (cs, &name[..], single)
+            (cs, &name[..], kind)
         })
     }
 

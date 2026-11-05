@@ -17,4 +17,4 @@ pub use catcode::{Catcode, CatcodeTable};
 pub use lexer::{Lexer, State};
 pub use source::{BytesSource, Source};
 pub use span::{SourceId, SourceSpan};
-pub use token::{Cs, Interner, Spanned, Token};
+pub use token::{Cs, Interner, NameKind, Spanned, Token};
