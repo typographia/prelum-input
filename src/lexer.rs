@@ -55,6 +55,12 @@ struct TokenLevel {
     /// The state to restore when the list is exhausted: `push_input` saves
     /// `cur_input` whole, and `state` is part of it (`tex.web:6946`).
     saved_state: State,
+    /// Whether this is an alignment's `u` template.  Such a list has no end
+    /// marker: TeX sets `align_state` to zero when the list runs out
+    /// (`end_token_list`, tex.web:7007), and the cell's first token is then
+    /// what a look-ahead sees.  `\futurelet` in `\pgf@matrix@startcell`
+    /// depends on that.
+    u_template: bool,
 }
 
 enum Level {
@@ -183,6 +189,19 @@ impl Lexer {
     /// Push a token list — a macro body, or a token put back by
     /// `\expandafter`.  `begin_token_list` (`tex.web:6971`).
     pub fn push_tokens(&mut self, list: Vec<Spanned>) {
+        self.push_level(list, false);
+    }
+
+    /// Push an alignment's `u` template.  Unlike every other token list it
+    /// ends the column's `u` part by running out: `end_token_list` sets
+    /// `align_state` to zero there instead of reading a marker token
+    /// (tex.web:7007), which is what lets `\futurelet` inside the template
+    /// look at the cell.
+    pub fn push_u_template(&mut self, list: Vec<Spanned>) {
+        self.push_level(list, true);
+    }
+
+    fn push_level(&mut self, list: Vec<Spanned>, u_template: bool) {
         // A level whose tokens have all been read would be popped by the
         // next read anyway; popping it here keeps a macro that expands to
         // itself from leaving one dead level per expansion on the stack.
@@ -196,15 +215,24 @@ impl Lexer {
             if !exhausted {
                 break;
             }
-            if let Some(Level::Tokens(t)) = self.levels.pop() {
-                self.state = t.saved_state;
-            }
+            self.pop_level();
         }
         self.levels.push(Level::Tokens(TokenLevel {
             list,
             pos: 0,
             saved_state: self.state,
+            u_template,
         }));
+    }
+
+    /// Pop the top token list, `end_token_list` (tex.web:6998).
+    fn pop_level(&mut self) {
+        if let Some(Level::Tokens(t)) = self.levels.pop() {
+            self.state = t.saved_state;
+            if t.u_template {
+                self.align_state = 0;
+            }
+        }
     }
 
     #[must_use]
@@ -443,8 +471,12 @@ impl Lexer {
         };
         if lv.pos >= lv.list.len() {
             let saved = lv.saved_state;
+            let u_template = lv.u_template;
             self.levels.pop();
             self.state = saved;
+            if u_template {
+                self.align_state = 0;
+            }
             return Step::Popped;
         }
         let (token, span) = lv.list[lv.pos];
