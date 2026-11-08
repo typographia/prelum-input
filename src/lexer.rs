@@ -62,6 +62,13 @@ enum Level {
     Tokens(TokenLevel),
 }
 
+/// The input stack, taken off by `Lexer::isolate_input` and given back by
+/// `Lexer::restore_input`.
+pub struct SavedInput {
+    levels: Vec<Level>,
+    state: State,
+}
+
 /// What one step over the top input level did.
 enum Step {
     Token(Token),
@@ -131,16 +138,34 @@ impl Lexer {
         // The stack is set aside, not just counted: next_token carries on
         // into the level underneath when a file ends, and the tokens of the
         // file being read must not run into the rest of the document.
-        let saved = std::mem::take(&mut self.levels);
-        let state = self.state;
+        let saved = self.isolate_input();
         self.push(source);
         let mut out = Vec::new();
         while let Some(token) = self.next_token() {
             out.push(token);
         }
-        self.levels = saved;
-        self.state = state;
+        self.restore_input(saved);
         out
+    }
+
+    /// Take the input stack off so that a scan cannot read into the document
+    /// beneath it, and give it back with `restore_input`.
+    ///
+    /// A deferred `\write` keeps a complete token list; when it is expanded
+    /// at shipout the list must end at its own end, not run on into the page.
+    /// TeX gets that from an `\endwrite` sentinel (tex.web:24870); setting
+    /// the levels aside gets it without a token the document could see.
+    pub fn isolate_input(&mut self) -> SavedInput {
+        SavedInput {
+            levels: std::mem::take(&mut self.levels),
+            state: self.state,
+        }
+    }
+
+    /// Give back what `isolate_input` took.
+    pub fn restore_input(&mut self, saved: SavedInput) {
+        self.levels = saved.levels;
+        self.state = saved.state;
     }
 
     /// `\endinput` (`tex.web:7557`): the file being read ends at the next
