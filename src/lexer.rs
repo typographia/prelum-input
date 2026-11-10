@@ -85,10 +85,26 @@ enum Step {
 }
 
 /// Bytes to tokens.
+/// `mem_max`: the most tokens the input stack may hold at once
+/// (tex.web:390).  `\def\x{\x\x}` doubles the stack on every expansion,
+/// and TeX stops it with a capacity error rather than growing until the
+/// host runs out of memory.
+///
+/// TeX's own default is 3,000,000 *words*, and a token is one word there.
+/// A token here is four times that, and the expander copies a body once
+/// more while it substitutes arguments, so the count is a quarter of
+/// TeX's: the limit is what a run may spend, and the memory it spends is
+/// then about the same.
+pub const MEM_MAX: usize = 1_000_000;
+
 pub struct Lexer {
     catcodes: CatcodeTable,
     interner: Interner,
     levels: Vec<Level>,
+    /// The tokens the token levels hold together, and whether that has
+    /// passed `MEM_MAX`.
+    tokens_held: usize,
+    overflowed: bool,
     state: State,
     align_state: i32,
     par: Cs,
@@ -107,6 +123,8 @@ impl Lexer {
             catcodes,
             interner,
             levels: Vec::new(),
+            tokens_held: 0,
+            overflowed: false,
             state: State::NewLine,
             align_state: 0,
             par,
@@ -223,11 +241,20 @@ impl Lexer {
             saved_state: self.state,
             u_template,
         }));
+        let held = match self.levels.last() {
+            Some(Level::Tokens(t)) => t.list.len(),
+            _ => 0,
+        };
+        self.tokens_held = self.tokens_held.saturating_add(held);
+        if self.tokens_held > MEM_MAX {
+            self.overflowed = true;
+        }
     }
 
     /// Pop the top token list, `end_token_list` (tex.web:6998).
     fn pop_level(&mut self) {
         if let Some(Level::Tokens(t)) = self.levels.pop() {
+            self.tokens_held = self.tokens_held.saturating_sub(t.list.len());
             self.state = t.saved_state;
             if t.u_template {
                 self.align_state = 0;
@@ -313,8 +340,19 @@ impl Lexer {
         self.levels.len()
     }
 
+    /// Whether the token stack passed `MEM_MAX`, which ends the input.
+    #[must_use]
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
+    }
+
     /// The next token, or `None` when every level is exhausted.
     pub fn next_token(&mut self) -> Option<Token> {
+        // A stack that has passed `mem_max` is one TeX would have stopped
+        // on; reading on is how a document takes the host's memory.
+        if self.overflowed {
+            return None;
+        }
         'restart: loop {
             // Token lists are read before the file beneath them.
             loop {
@@ -472,7 +510,9 @@ impl Lexer {
         if lv.pos >= lv.list.len() {
             let saved = lv.saved_state;
             let u_template = lv.u_template;
+            let held = lv.list.len();
             self.levels.pop();
+            self.tokens_held = self.tokens_held.saturating_sub(held);
             self.state = saved;
             if u_template {
                 self.align_state = 0;
