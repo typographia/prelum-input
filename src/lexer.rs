@@ -13,6 +13,8 @@
 //! The behaviour is specified in `spec/lexer.allium`; `allium plan` derives the
 //! test matrix from it, and `tests/lexer.rs` answers each obligation by name.
 
+use std::collections::BTreeMap;
+
 use crate::catcode::{Catcode, CatcodeTable};
 use crate::source::Source;
 use crate::span::{SourceId, SourceSpan};
@@ -99,6 +101,11 @@ pub const MEM_MAX: usize = 1_000_000;
 
 pub struct Lexer {
     catcodes: CatcodeTable,
+    /// The tables `\catcodetable` can switch to, by their number.  Table 0
+    /// is the one the run started with, and is always there.
+    tables: BTreeMap<u16, CatcodeTable>,
+    /// The number of the table in `catcodes`.
+    table: u16,
     interner: Interner,
     levels: Vec<Level>,
     /// The tokens the token levels hold together, and whether that has
@@ -119,8 +126,12 @@ impl Lexer {
         let mut interner = Interner::new();
         // `\par` is hashed, not a control symbol: three letters.
         let par = interner.intern_multi(b"par");
+        let mut tables = BTreeMap::new();
+        tables.insert(0, catcodes.clone());
         Self {
             catcodes,
+            tables,
+            table: 0,
             interner,
             levels: Vec::new(),
             tokens_held: 0,
@@ -332,6 +343,48 @@ impl Lexer {
 
     pub fn set_endlinechar(&mut self, ch: Option<u8>) {
         self.endlinechar = ch;
+    }
+
+    /// The number of the category-code table in force.
+    #[must_use]
+    pub fn catcode_table(&self) -> u16 {
+        self.table
+    }
+
+    /// Switch to table `number` (LuaTeX's `\catcodetable`), storing the
+    /// one in force first.  `false` when that table was never initialized:
+    /// only `\initcatcodetable` and `\savecatcodetable` create one, and
+    /// switching to a number that has neither is an error in LuaTeX too.
+    pub fn switch_catcode_table(&mut self, number: u16) -> bool {
+        if number == self.table {
+            return true;
+        }
+        let Some(table) = self.tables.get(&number).cloned() else {
+            return false;
+        };
+        self.tables.insert(self.table, self.catcodes.clone());
+        self.catcodes = table;
+        self.table = number;
+        true
+    }
+
+    /// `\initcatcodetable`: table `number` becomes the catcodes INITEX
+    /// starts with.  The table in force is replaced as well.
+    pub fn init_catcode_table(&mut self, number: u16) {
+        if number == self.table {
+            self.catcodes = CatcodeTable::initex();
+        } else {
+            self.tables.insert(number, CatcodeTable::initex());
+        }
+    }
+
+    /// `\savecatcodetable`: table `number` becomes a copy of the one in
+    /// force.  Saving onto the table in force is refused by LuaTeX, and the
+    /// caller checks it.
+    pub fn save_catcode_table(&mut self, number: u16) {
+        if number != self.table {
+            self.tables.insert(number, self.catcodes.clone());
+        }
     }
 
     /// How many levels are on the input stack.
