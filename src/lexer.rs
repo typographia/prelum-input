@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 
 use crate::catcode::{Catcode, CatcodeTable};
+use crate::personality::Personality;
 use crate::source::Source;
 use crate::span::{SourceId, SourceSpan};
 use crate::token::{Cs, Interner, Spanned, Token};
@@ -118,11 +119,20 @@ pub struct Lexer {
     span: SourceSpan,
     endlinechar: Option<u8>,
     next_id: u32,
+    /// How this run reads bytes: one character per byte, or UTF-8
+    /// (docs/12-opentype-and-xetex.md section 3).  Fixed at construction.
+    personality: Personality,
 }
 
 impl Lexer {
+    /// A pdfTeX lexer: one byte, one character.
     #[must_use]
     pub fn new(catcodes: CatcodeTable) -> Self {
+        Self::with_personality(Personality::PdfTeX, catcodes)
+    }
+
+    #[must_use]
+    pub fn with_personality(personality: Personality, catcodes: CatcodeTable) -> Self {
         let mut interner = Interner::new();
         // `\par` is hashed, not a control symbol: three letters.
         let par = interner.intern_multi(b"par");
@@ -143,7 +153,14 @@ impl Lexer {
             // \endlinechar defaults to 13 (tex.web:4900).
             endlinechar: Some(13),
             next_id: 0,
+            personality,
         }
+    }
+
+    /// How this run reads bytes.
+    #[must_use]
+    pub fn personality(&self) -> Personality {
+        self.personality
     }
 
     /// Push a file.  The most recently pushed level is read first, which is
@@ -432,16 +449,17 @@ impl Lexer {
                 }
             }
 
+            let unicode = self.personality.is_unicode();
             let (mut ch, at) = {
                 let lv = self.file_mut().expect("checked above");
-                let ch = lv.buf[lv.loc];
+                let (code, len) = decode_at(&lv.buf, lv.loc, lv.limit, unicode);
                 let at = lv.loc;
-                lv.loc += 1;
-                (ch, at)
+                lv.loc += len;
+                (code, at)
             };
 
             'reswitch: loop {
-                let cat = self.catcodes.get(ch);
+                let cat = self.catcodes.get(u32::from(ch));
 
                 // `any_state+ignore`, `skip_blanks+spacer`, `new_line+spacer`
                 // (tex.web:7311).  Note that these do not change `state`.
@@ -461,7 +479,10 @@ impl Lexer {
                         // again from the top, so `^^5e^41` — `^^5e` is `^` — is
                         // also `A`.
                         if self.caret_expand(at) {
-                            ch = self.file_ref().map_or(ch, |lv| lv.buf[at]);
+                            // A reduction writes one byte, so what stands at
+                            // `at` is a character code as it is -- not the
+                            // head of a UTF-8 sequence.
+                            ch = self.file_ref().map_or(ch, |lv| char::from(lv.buf[at]));
                             continue 'reswitch;
                         }
                         self.state = State::MidLine;
@@ -488,7 +509,7 @@ impl Lexer {
                             // the indentation of the next line is not a second
                             // space.
                             self.skip_to_eol();
-                            return Some(self.emit(Token::Char(b' ', Catcode::Space), at));
+                            return Some(self.emit(Token::Char(' ', Catcode::Space), at));
                         }
                         State::SkipBlanks => {
                             self.skip_to_eol();
@@ -512,7 +533,7 @@ impl Lexer {
                         // handled above.  The character code becomes 32 whatever
                         // the spacer was (tex.web:7330), so a tab is a space.
                         self.state = State::SkipBlanks;
-                        return Some(self.emit(Token::Char(b' ', Catcode::Space), at));
+                        return Some(self.emit(Token::Char(' ', Catcode::Space), at));
                     }
                     Catcode::BeginGroup => {
                         self.state = State::MidLine;
@@ -575,8 +596,8 @@ impl Lexer {
         let (token, span) = lv.list[lv.pos];
         lv.pos += 1;
         match token {
-            Token::Char(b'{', Catcode::BeginGroup) => self.align_state += 1,
-            Token::Char(b'}', Catcode::EndGroup) => self.align_state -= 1,
+            Token::Char('{', Catcode::BeginGroup) => self.align_state += 1,
+            Token::Char('}', Catcode::EndGroup) => self.align_state -= 1,
             _ => {}
         }
         self.span = span;
@@ -660,6 +681,7 @@ impl Lexer {
             interner,
             state,
             span,
+            personality,
             ..
         } = self;
         let Some(Level::File(lv)) = levels.last_mut() else {
@@ -678,7 +700,9 @@ impl Lexer {
             );
             return Token::Cs(Cs::NULL);
         }
-        let (name, next, new_state) = scan_name(&mut lv.buf, &mut lv.limit, lv.loc, catcodes);
+        let unicode = personality.is_unicode();
+        let (name, next, new_state) =
+            scan_name(&mut lv.buf, &mut lv.limit, lv.loc, catcodes, unicode);
         lv.loc = next;
         *state = new_state;
         *span = SourceSpan::new(
@@ -687,7 +711,11 @@ impl Lexer {
             lv.line_start
                 .saturating_add(u32::try_from(next).unwrap_or(0)),
         );
-        Token::Cs(interner.intern(&name))
+        let cs = match name {
+            Name::Single(code) => interner.intern_single(code),
+            Name::Multi(bytes) => interner.intern_multi(&bytes),
+        };
+        Token::Cs(cs)
     }
 }
 
@@ -722,7 +750,7 @@ fn reduce_at(
 ) -> bool {
     // TeX: `if buffer[k]=cur_chr then if cat=sup_mark then if k<limit`.  `k<limit`
     // in TeX's indexing is `k+1<limit` in ours.
-    if catcodes.get(cur) != Catcode::Superscript || k + 1 >= *limit || buf[k] != cur {
+    if catcodes.get(u32::from(cur)) != Catcode::Superscript || k + 1 >= *limit || buf[k] != cur {
         return false;
     }
     let c = buf[k + 1];
@@ -755,11 +783,12 @@ fn scan_name(
     limit: &mut usize,
     start: usize,
     catcodes: &CatcodeTable,
-) -> (Vec<u8>, usize, State) {
+    unicode: bool,
+) -> (Name, usize, State) {
     // `start_cs` (tex.web:7418).
     loop {
-        let first = buf[start];
-        let cat = catcodes.get(first);
+        let (first, first_len) = decode_at(buf, start, *limit, unicode);
+        let cat = catcodes.get(u32::from(first));
         // tex.web:7421: letters and the space of `\ ` are followed by blanks
         // that must be skipped; every other name ends where it ends.
         let state = if matches!(cat, Catcode::Letter | Catcode::Space) {
@@ -768,37 +797,80 @@ fn scan_name(
             State::MidLine
         };
 
-        let mut k = start + 1;
+        let mut k = start + first_len;
         let mut cur = first;
+        let mut cur_len = first_len;
 
         if cat == Catcode::Letter && k < *limit {
-            // `<Scan ahead in the buffer>` (tex.web:7464).
+            // `<Scan ahead in the buffer>` (tex.web:7464).  A `xetex` letter
+            // is a scalar, so the run advances by UTF-8 sequences and the
+            // name is their bytes.
             let mut cur_cat = cat;
             while k < *limit {
-                cur = buf[k];
-                cur_cat = catcodes.get(cur);
-                k += 1;
+                let (c, len) = decode_at(buf, k, *limit, unicode);
+                cur = c;
+                cur_len = len;
+                cur_cat = catcodes.get(u32::from(c));
+                k += len;
                 if cur_cat != Catcode::Letter {
                     break;
                 }
             }
-            if reduce_at(buf, limit, k, cur, catcodes) {
-                continue;
+            if let Ok(byte) = u8::try_from(u32::from(cur)) {
+                if reduce_at(buf, limit, k, byte, catcodes) {
+                    continue;
+                }
             }
             if cur_cat != Catcode::Letter {
-                k -= 1; // `k` now points at the first non-letter
+                k -= cur_len; // `k` now points at the first non-letter
             }
-            if k > start + 1 {
+            if k > start + first_len {
                 // `cur_cs:=id_lookup(loc,k-loc)` (tex.web:7470): the hashed
                 // namespace, which is only reached from two letters up.
-                return (buf[start..k].to_vec(), k, state);
+                return (Name::Multi(buf[start..k].to_vec()), k, state);
             }
-        } else if reduce_at(buf, limit, k, cur, catcodes) {
-            continue;
+        } else if let Ok(byte) = u8::try_from(u32::from(first)) {
+            if reduce_at(buf, limit, k, byte, catcodes) {
+                continue;
+            }
         }
 
         // `cur_cs:=single_base+buffer[loc]; incr(loc)` (tex.web:7430).
-        return (vec![buf[start]], start + 1, state);
+        return (Name::Single(u32::from(first)), k, state);
+    }
+}
+
+/// A control-sequence name as the scanner found it: one character, or a run.
+enum Name {
+    Single(u32),
+    Multi(Vec<u8>),
+}
+
+/// One character at `at`, and how many bytes it takes.
+///
+/// Under `pdftex` this is the byte and one.  Under `xetex` a well-formed
+/// UTF-8 sequence becomes one scalar; a byte that does not begin one is taken
+/// as a byte, which is what a character reduced by `^^` needs.
+fn decode_at(buf: &[u8], at: usize, limit: usize, unicode: bool) -> (char, usize) {
+    let byte = buf[at];
+    if !unicode || byte < 0x80 {
+        return (char::from(byte), 1);
+    }
+    let len = match byte {
+        0xC2..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF4 => 4,
+        _ => return (char::from(byte), 1),
+    };
+    if at + len > limit {
+        return (char::from(byte), 1);
+    }
+    match std::str::from_utf8(&buf[at..at + len]) {
+        Ok(text) => match text.chars().next() {
+            Some(c) => (c, len),
+            None => (char::from(byte), 1),
+        },
+        Err(_) => (char::from(byte), 1),
     }
 }
 

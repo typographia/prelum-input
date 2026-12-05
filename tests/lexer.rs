@@ -36,7 +36,7 @@ fn lex(src: &str) -> (Vec<Token>, Lexer) {
 
 fn render(lx: &Lexer, t: Token) -> String {
     match t {
-        Token::Char(b' ', _) => SP.to_string(),
+        Token::Char(' ', _) => SP.to_string(),
         Token::Char(c, _) => char::from(c).to_string(),
         Token::Cs(cs) => match lx.interner().name(cs) {
             [] => "\\<null>".to_string(),
@@ -146,10 +146,10 @@ fn value_equality_token() {
     // The catcode is part of the value: the same byte with a different catcode
     // is a different token.
     assert_ne!(
-        Token::Char(b'a', Catcode::Letter),
-        Token::Char(b'a', Catcode::Other)
+        Token::Char('a', Catcode::Letter),
+        Token::Char('a', Catcode::Other)
     );
-    assert_ne!(Token::Char(b'a', Catcode::Letter), Token::Param(1));
+    assert_ne!(Token::Char('a', Catcode::Letter), Token::Param(1));
 
     // Hash agrees with equality, so a token can key a cache.
     let mut set = std::collections::HashSet::new();
@@ -164,8 +164,8 @@ fn value_equality_token() {
 
 #[test]
 fn entity_fields_token() {
-    let t = Token::Char(b'x', Catcode::Letter);
-    assert_eq!(t.as_char(), Some(b'x'));
+    let t = Token::Char('x', Catcode::Letter);
+    assert_eq!(t.as_char(), Some('x'));
     assert_eq!(t.catcode(), Some(Catcode::Letter));
 
     let (tokens, lx) = lex("\\relax");
@@ -184,9 +184,9 @@ fn entity_fields_token() {
     // so the spec's `TokenKind` names neither.
     for t in [t, Token::Cs(Cs::NULL), Token::Param(2), Token::DontExpand] {
         let _ = match t {
-            Token::Char(code, cat) => (code, Some(cat)),
-            Token::Cs(cs) => (cs.index() as u8, None),
-            Token::Param(n) => (n, None),
+            Token::Char(code, cat) => (code as u32, Some(cat)),
+            Token::Cs(cs) => (cs.index(), None),
+            Token::Param(n) => (u32::from(n), None),
             Token::DontExpand => (0, None),
         };
     }
@@ -225,8 +225,8 @@ fn invariant_tokenizer_align_state_tracks_brace_depth() {
     let mut seen = 0;
     while let Some(t) = lx.next_token() {
         match t {
-            Token::Char(b'{', _) => depth += 1,
-            Token::Char(b'}', _) => depth -= 1,
+            Token::Char('{', _) => depth += 1,
+            Token::Char('}', _) => depth -= 1,
             _ => {}
         }
         seen += 1;
@@ -249,7 +249,7 @@ fn entity_fields_tokenizer() {
     let par = lx.par_cs();
     assert_eq!(lx.interner().name(par), b"par");
     assert_eq!(par, lx.interner_mut().intern_multi(b"par"));
-    assert_ne!(par, lx.interner_mut().intern_single(b'p'));
+    assert_ne!(par, lx.interner_mut().intern_single(u32::from(b'p')));
 
     lx.push(Box::new(BytesSource::new("braces", b"{}".to_vec())));
     lx.next_token();
@@ -302,8 +302,8 @@ fn rule_failure_space_outside_mid_line_1() {
 #[test]
 fn rule_success_space_in_mid_line() {
     let mut lx = lexer(b"a b");
-    assert_eq!(lx.next_token(), Some(Token::Char(b'a', Catcode::Letter)));
-    assert_eq!(lx.next_token(), Some(Token::Char(b' ', Catcode::Space)));
+    assert_eq!(lx.next_token(), Some(Token::Char('a', Catcode::Letter)));
+    assert_eq!(lx.next_token(), Some(Token::Char(' ', Catcode::Space)));
     assert_eq!(lx.state(), State::SkipBlanks);
 }
 
@@ -399,7 +399,7 @@ fn rule_success_begin_group_opens() {
     let mut lx = lexer(b"{");
     assert_eq!(
         lx.next_token(),
-        Some(Token::Char(b'{', Catcode::BeginGroup))
+        Some(Token::Char('{', Catcode::BeginGroup))
     );
     assert_eq!(lx.align_state(), 1);
 }
@@ -420,7 +420,7 @@ fn rule_failure_begin_group_opens_1() {
 fn rule_success_end_group_closes() {
     let mut lx = lexer(b"{}");
     lx.next_token();
-    assert_eq!(lx.next_token(), Some(Token::Char(b'}', Catcode::EndGroup)));
+    assert_eq!(lx.next_token(), Some(Token::Char('}', Catcode::EndGroup)));
     assert_eq!(lx.align_state(), 0);
 }
 
@@ -471,7 +471,7 @@ fn rule_failure_ordinary_character_starts_mid_line_1() {
 #[test]
 fn rule_success_active_character_is_deferred() {
     let mut lx = lexer(b"~x");
-    assert_eq!(lx.next_token(), Some(Token::Char(b'~', Catcode::Active)));
+    assert_eq!(lx.next_token(), Some(Token::Char('~', Catcode::Active)));
     assert_eq!(lx.state(), State::MidLine);
 }
 
@@ -481,7 +481,7 @@ fn rule_failure_active_character_is_deferred_1() {
     // character: different namespaces.
     let (tokens, lx) = lex("\\~");
     assert_eq!(render(&lx, tokens[0]), "\\~");
-    assert_ne!(tokens[0], Token::Char(b'~', Catcode::Active));
+    assert_ne!(tokens[0], Token::Char('~', Catcode::Active));
 }
 
 // ----------------------------------------------------------------
@@ -617,7 +617,7 @@ fn cs_name_single_character_is_not_the_hashed_name() {
     let single = lx.next_token().expect("\\a");
     let multi = lx.next_token().expect("\\ab");
 
-    let a_single = lx.interner_mut().intern_single(b'a');
+    let a_single = lx.interner_mut().intern_single(u32::from(b'a'));
     let a_hashed = lx.interner_mut().intern_multi(b"a");
     let ab_hashed = lx.interner_mut().intern_multi(b"ab");
 
@@ -642,7 +642,7 @@ fn cs_name_caret_reduction_extends_a_name() {
     let reduced = lx.next_token().expect("\\^^41");
     let typed = lx.next_token().expect("\\A");
     assert_eq!(reduced, typed);
-    assert_eq!(reduced, Token::Cs(lx.interner_mut().intern_single(b'A')));
+    assert_eq!(reduced, Token::Cs(lx.interner_mut().intern_single(u32::from(b'A'))));
 }
 
 // ----------------------------------------------------------------

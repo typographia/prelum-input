@@ -1,6 +1,5 @@
 # prelum-input
 
-L0 of [Prelum](https://github.com/coreseekdev/prelum): bytes to tokens —
-catcodes, the input stack, and TeX's state machine.
+Part of [Prelum](https://github.com/typographia/prelum).
 
 Licensed under MIT OR Apache-2.0.

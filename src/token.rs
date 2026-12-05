@@ -2,7 +2,7 @@
 
 use crate::catcode::Catcode;
 use crate::span::SourceSpan;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// A control sequence, interned to a dense index.
 ///
@@ -39,7 +39,13 @@ impl Cs {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Token {
     /// A character with the catcode it had when it was read.
-    Char(u8, Catcode),
+    ///
+    /// Under `pdftex` the character is one byte; under `xetex` it is the
+    /// Unicode scalar the UTF-8 sequence spelled.  `char` rather than `u8`
+    /// is the whole of the difference: a `char` is a scalar by construction,
+    /// so a malformed sequence cannot be a character token, and the code is
+    /// still what `Glyph.ch` (`u32`) carries above the tokenizer.
+    Char(char, Catcode),
     /// A control sequence.
     Cs(Cs),
     /// A parameter reference `#1`..`#9` inside a macro body, numbered 1..=9.
@@ -70,7 +76,7 @@ impl Token {
     }
 
     #[must_use]
-    pub const fn as_char(self) -> Option<u8> {
+    pub const fn as_char(self) -> Option<char> {
         match self {
             Self::Char(c, _) => Some(c),
             _ => None,
@@ -115,9 +121,58 @@ pub enum NameKind {
 /// such test, which is why `intern_single` and `intern_active` are separate.
 pub struct Interner {
     names: Vec<Box<[u8]>>,
+    /// The single-character namespace for 0..=255, and the sparse one above
+    /// it.  A character token's code is a Unicode scalar under `xetex`, so
+    /// the table is unbounded; keeping 0..=255 as an array leaves the common
+    /// path one index (docs/08 F1).
     single: [Option<Cs>; 256],
+    single_wide: BTreeMap<u32, Cs>,
     active: [Option<Cs>; 256],
+    active_wide: BTreeMap<u32, Cs>,
     multi: HashMap<Box<[u8]>, Cs>,
+}
+
+/// The character a name of one character names: its byte for 0..=255, or the
+/// scalar its UTF-8 bytes spell.  `None` for a name that is not exactly one
+/// character, which is what makes a hashed name hashed.
+pub fn name_code(name: &[u8]) -> Option<u32> {
+    match name {
+        [] => None,
+        [byte] => Some(u32::from(*byte)),
+        _ => {
+            let text = std::str::from_utf8(name).ok()?;
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Some(c as u32),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Append the bytes a character code is stored as: itself below 256, UTF-8
+/// above it.  A `\csname` building a name from characters reads UTF-8 under
+/// `xetex`, so the same character names the same control sequence either way.
+pub fn push_char_code(out: &mut Vec<u8>, code: u32) {
+    if code < 256 {
+        out.push(u8::try_from(code).expect("below 256"));
+    } else {
+        let c = char::from_u32(code).unwrap_or('\u{FFFD}');
+        let mut buf = [0u8; 4];
+        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    }
+}
+
+/// The bytes an interner stores for a single-character name: the byte itself
+/// below 256, and UTF-8 above it.
+fn name_of_code(code: u32) -> Box<[u8]> {
+    if code < 256 {
+        vec![u8::try_from(code).expect("below 256")].into()
+    } else {
+        let c = char::from_u32(code).unwrap_or('\u{FFFD}');
+        let mut buf = [0u8; 4];
+        c.encode_utf8(&mut buf).as_bytes().to_vec().into()
+    }
 }
 
 impl Default for Interner {
@@ -127,7 +182,9 @@ impl Default for Interner {
         Self {
             names: Vec::new(),
             single: [None; 256],
+            single_wide: BTreeMap::new(),
             active: [None; 256],
+            active_wide: BTreeMap::new(),
             multi: HashMap::new(),
         }
     }
@@ -143,13 +200,29 @@ impl Interner {
     }
 
     /// The id for a name of one character, allocating one if necessary.
-    pub fn intern_single(&mut self, ch: u8) -> Cs {
-        if let Some(cs) = self.single[ch as usize] {
+    pub fn intern_single(&mut self, ch: u32) -> Cs {
+        if let Some(cs) = self.single_slot(ch) {
             return cs;
         }
-        let cs = self.alloc(vec![ch].into());
-        self.single[ch as usize] = Some(cs);
+        let cs = self.alloc(name_of_code(ch));
+        self.set_single(ch, cs);
         cs
+    }
+
+    fn single_slot(&self, ch: u32) -> Option<Cs> {
+        match usize::try_from(ch).ok().filter(|&i| i < 256) {
+            Some(i) => self.single[i],
+            None => self.single_wide.get(&ch).copied(),
+        }
+    }
+
+    fn set_single(&mut self, ch: u32, cs: Cs) {
+        match usize::try_from(ch).ok().filter(|&i| i < 256) {
+            Some(i) => self.single[i] = Some(cs),
+            None => {
+                self.single_wide.insert(ch, cs);
+            }
+        }
     }
 
     /// The id for a name of two or more characters — the hashed namespace.
@@ -166,20 +239,48 @@ impl Interner {
     /// The id for an active character — `active_base+c`, which is not the
     /// control symbol `\c` even though both are named by one character
     /// (tex.web:7436).
-    pub fn intern_active(&mut self, ch: u8) -> Cs {
-        if let Some(cs) = self.active[ch as usize] {
+    pub fn intern_active(&mut self, ch: u32) -> Cs {
+        if let Some(cs) = self.active_slot(ch) {
             return cs;
         }
-        let cs = self.alloc(vec![ch].into());
-        self.active[ch as usize] = Some(cs);
+        let cs = self.alloc(name_of_code(ch));
+        self.set_active(ch, cs);
         cs
+    }
+
+    fn active_slot(&self, ch: u32) -> Option<Cs> {
+        match usize::try_from(ch).ok().filter(|&i| i < 256) {
+            Some(i) => self.active[i],
+            None => self.active_wide.get(&ch).copied(),
+        }
+    }
+
+    fn set_active(&mut self, ch: u32, cs: Cs) {
+        match usize::try_from(ch).ok().filter(|&i| i < 256) {
+            Some(i) => self.active[i] = Some(cs),
+            None => {
+                self.active_wide.insert(ch, cs);
+            }
+        }
+    }
+
+    /// The id for a name built from characters read out of the document
+    /// (`\csname`).  Under `xetex` a name of one scalar is the control
+    /// symbol of that scalar even though its UTF-8 form is several bytes.
+    pub fn intern_text(&mut self, name: &[u8], unicode: bool) -> Cs {
+        if unicode {
+            if let Some(code) = name_code(name) {
+                return self.intern_single(code);
+            }
+        }
+        self.intern(name)
     }
 
     /// The id for a name, choosing the namespace the way `get_next` does: a
     /// name of one character is a control symbol, anything longer is hashed.
     pub fn intern(&mut self, name: &[u8]) -> Cs {
         match name {
-            [ch] => self.intern_single(*ch),
+            [ch] => self.intern_single(u32::from(*ch)),
             _ => self.intern_multi(name),
         }
     }
@@ -205,13 +306,32 @@ impl Interner {
     pub fn names(&self) -> impl Iterator<Item = (Cs, &[u8], NameKind)> + '_ {
         self.names.iter().enumerate().map(move |(i, name)| {
             let cs = Cs(i as u32);
-            let kind = match name.as_ref() {
-                [ch] if self.active[usize::from(*ch)] == Some(cs) => NameKind::Active,
-                [ch] if self.single[usize::from(*ch)] == Some(cs) => NameKind::Single,
-                _ => NameKind::Multi,
-            };
+            let kind = self.kind(cs).unwrap_or(NameKind::Multi);
             (cs, &name[..], kind)
         })
+    }
+
+    /// The namespace `cs` lives in, or `None` when it names nothing.
+    ///
+    /// A printer needs this because the three print differently: an active
+    /// character prints as itself, with no escape in front of it
+    /// (tex.web:5624), while a control symbol and a hashed name print through
+    /// `print_esc` (tex.web:1594).
+    #[must_use]
+    pub fn kind(&self, cs: Cs) -> Option<NameKind> {
+        let name = self.name(cs);
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(ch) = name_code(name) {
+            if self.active_slot(ch) == Some(cs) {
+                return Some(NameKind::Active);
+            }
+            if self.single_slot(ch) == Some(cs) {
+                return Some(NameKind::Single);
+            }
+        }
+        Some(NameKind::Multi)
     }
 
     /// The id at `index`, if a name has been interned there.

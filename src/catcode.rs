@@ -6,6 +6,8 @@
 //! `state + catcode`, and `\catcode` itself is a numeric primitive, so a
 //! document can assign any of 0..=15 and expect the engine to behave.
 
+use std::collections::BTreeMap;
+
 /// A character's category code.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 #[repr(u8)]
@@ -85,13 +87,19 @@ impl Catcode {
     }
 }
 
-/// The 256-entry category table, indexed by byte.
+/// The category table: TeX's 256-entry `cat_code` (`tex.web:4746`) plus the
+/// sparse part above 255 that only `xetex` can reach.
 ///
-/// This is TeX's `cat_code` array (`tex.web:4746`), which is part of `eqtb` and
-/// therefore grouped, saved and restored by `\begingroup`.
+/// The design is `docs/08` F7.  The array stays the whole pdfTeX table, so
+/// the common lookup is still one index; `\catcode` on a scalar above 255
+/// (addressable because `def_code` adds up to `biggest_usv`,
+/// `xetex.web:27993`) goes into the map.  A code whose category is `Other`
+/// -- the default -- is not stored at all, so a table that never sees one
+/// costs nothing but an empty `BTreeMap`.
 #[derive(Clone)]
 pub struct CatcodeTable {
     codes: [Catcode; 256],
+    above: BTreeMap<u32, Catcode>,
 }
 
 impl CatcodeTable {
@@ -116,7 +124,10 @@ impl CatcodeTable {
         for c in b'a'..=b'z' {
             codes[c as usize] = Catcode::Letter;
         }
-        Self { codes }
+        Self {
+            codes,
+            above: BTreeMap::new(),
+        }
     }
 
     /// INITEX plus the assignments `plain.tex` makes in its first twenty lines.
@@ -144,13 +155,34 @@ impl CatcodeTable {
         t
     }
 
+    /// The catcode of a character code, with the 256-entry array as the
+    /// fast path.
     #[must_use]
-    pub fn get(&self, byte: u8) -> Catcode {
-        self.codes[byte as usize]
+    pub fn get(&self, code: u32) -> Catcode {
+        match usize::try_from(code).ok().filter(|&i| i < 256) {
+            Some(i) => self.codes[i],
+            None => self.above.get(&code).copied().unwrap_or(Catcode::Other),
+        }
     }
 
-    pub fn set(&mut self, byte: u8, cat: Catcode) {
-        self.codes[byte as usize] = cat;
+    /// Set a character's catcode.  Above 255 the entry is stored only when it
+    /// differs from `Other`, which is what the map's default is.
+    pub fn set(&mut self, code: u32, cat: Catcode) {
+        match usize::try_from(code).ok().filter(|&i| i < 256) {
+            Some(i) => self.codes[i] = cat,
+            None if cat == Catcode::Other => {
+                self.above.remove(&code);
+            }
+            None => {
+                self.above.insert(code, cat);
+            }
+        }
+    }
+
+    /// The sparse part, in code order: what a format file has to store beyond
+    /// the 256 bytes the array covers.
+    pub fn above(&self) -> impl Iterator<Item = (u32, Catcode)> + '_ {
+        self.above.iter().map(|(&code, &cat)| (code, cat))
     }
 
     /// A digest of the whole table, for the token cache key.
@@ -164,6 +196,15 @@ impl CatcodeTable {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for c in self.codes {
             h ^= u64::from(c.as_u8());
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        // The map is in code order, so the digest is stable across runs.
+        for (code, cat) in &self.above {
+            for byte in code.to_le_bytes() {
+                h ^= u64::from(byte);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            h ^= u64::from(cat.as_u8());
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
         h

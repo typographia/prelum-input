@@ -9,12 +9,14 @@
 
 pub mod catcode;
 pub mod lexer;
+pub mod personality;
 pub mod source;
 pub mod span;
 pub mod token;
 
 pub use catcode::{Catcode, CatcodeTable};
 pub use lexer::{Lexer, State, MEM_MAX};
+pub use personality::Personality;
 pub use source::{BytesSource, Source};
 pub use span::{SourceId, SourceSpan};
-pub use token::{Cs, Interner, NameKind, Spanned, Token};
+pub use token::{name_code, push_char_code, Cs, Interner, NameKind, Spanned, Token};
