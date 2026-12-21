@@ -15,8 +15,8 @@ pub mod span;
 pub mod token;
 
 pub use catcode::{Catcode, CatcodeTable};
-pub use lexer::{Lexer, State, MEM_MAX};
+pub use lexer::{ContextFrame, Lexer, State, MEM_MAX};
 pub use personality::Personality;
-pub use source::{BytesSource, Source};
+pub use source::{BytesSource, FileEvent, Source};
 pub use span::{SourceId, SourceSpan};
 pub use token::{name_code, push_char_code, Cs, Interner, NameKind, Spanned, Token};

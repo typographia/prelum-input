@@ -12,7 +12,7 @@
 
 /// Which engine a run behaves as.
 ///
-/// The two differ in three places, in the order a run reaches them: how input
+/// The three differ in three places, in the order a run reaches them: how input
 /// bytes become character codes (the lexer), which names are bound (the
 /// primitive table's mask), and which metrics and glyphs a font has (phase 1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -23,6 +23,8 @@ pub enum Personality {
     PdfTeX = 0,
     /// XeTeX: UTF-8 input, 16-bit glyph ids, XDV out.
     XeTeX = 1,
+    /// LuaTeX: UTF-8 input, TFM metrics for the base engine, DVI out.
+    LuaTeX = 2,
 }
 
 impl Personality {
@@ -33,6 +35,7 @@ impl Personality {
         match byte {
             0 => Some(Self::PdfTeX),
             1 => Some(Self::XeTeX),
+            2 => Some(Self::LuaTeX),
             _ => None,
         }
     }
@@ -49,7 +52,7 @@ impl Personality {
     /// it once, at construction.
     #[must_use]
     pub const fn is_unicode(self) -> bool {
-        matches!(self, Self::XeTeX)
+        matches!(self, Self::XeTeX | Self::LuaTeX)
     }
 
     /// The name the CLI uses.
@@ -58,6 +61,7 @@ impl Personality {
         match self {
             Self::PdfTeX => "pdftex",
             Self::XeTeX => "xetex",
+            Self::LuaTeX => "luatex",
         }
     }
 
@@ -67,6 +71,7 @@ impl Personality {
         match name {
             "pdftex" => Some(Self::PdfTeX),
             "xetex" => Some(Self::XeTeX),
+            "luatex" => Some(Self::LuaTeX),
             _ => None,
         }
     }

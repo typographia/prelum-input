@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use crate::catcode::{Catcode, CatcodeTable};
 use crate::personality::Personality;
-use crate::source::Source;
+use crate::source::{FileEvent, Source};
 use crate::span::{SourceId, SourceSpan};
 use crate::token::{Cs, Interner, Spanned, Token};
 
@@ -71,6 +71,23 @@ enum Level {
     Tokens(TokenLevel),
 }
 
+/// One level of the input stack as `show_context` prints it (tex.web:6765).
+#[derive(Clone, Debug)]
+pub enum ContextFrame {
+    File {
+        line: u32,
+        /// The line without its endline character.
+        text: Vec<u8>,
+        /// How much of it has been read: TeX's `loc`.
+        loc: usize,
+    },
+    Tokens {
+        list: Vec<Spanned>,
+        /// How many tokens have been read: the transition to line 2.
+        pos: usize,
+    },
+}
+
 /// The input stack, taken off by `Lexer::isolate_input` and given back by
 /// `Lexer::restore_input`.
 pub struct SavedInput {
@@ -122,6 +139,11 @@ pub struct Lexer {
     /// How this run reads bytes: one character per byte, or UTF-8
     /// (docs/12-opentype-and-xetex.md section 3).  Fixed at construction.
     personality: Personality,
+    /// Files opened and closed since the interpreter last drained them.
+    /// `start_input` and `end_file_reading` are what TeX prints
+    /// (tex.web:10392, 7572); a token list or `\scantokens` buffer is not a
+    /// file and produces no event.
+    file_events: Vec<FileEvent>,
 }
 
 impl Lexer {
@@ -154,6 +176,7 @@ impl Lexer {
             endlinechar: Some(13),
             next_id: 0,
             personality,
+            file_events: Vec::new(),
         }
     }
 
@@ -166,6 +189,10 @@ impl Lexer {
     /// Push a file.  The most recently pushed level is read first, which is
     /// what makes `\input` work.
     pub fn push(&mut self, source: Box<dyn Source>) {
+        if source.is_file() {
+            self.file_events
+                .push(FileEvent::Open(source.name().to_string()));
+        }
         let id = SourceId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
         self.levels.push(Level::File(FileLevel {
@@ -178,6 +205,61 @@ impl Lexer {
             force_eof: false,
             id,
         }));
+    }
+
+    /// Whether any real file is on the input stack.  A transcript line or an
+    /// error context is a property of a file-backed run; an in-memory token
+    /// stream (a unit test, a Lua chunk) reports through the API instead.
+    #[must_use]
+    pub fn has_file_source(&self) -> bool {
+        self.levels
+            .iter()
+            .any(|level| matches!(level, Level::File(lv) if lv.source.is_file()))
+    }
+
+    /// The input stack from the current level outwards, for `show_context`.
+    pub fn context_frames(&self) -> Vec<ContextFrame> {
+        let mut frames = Vec::new();
+        for level in self.levels.iter().rev() {
+            match level {
+                Level::File(lv) => {
+                    let mut text = lv.buf.clone();
+                    if let Some(endline) = self.endlinechar {
+                        if text.last() == Some(&endline) {
+                            text.pop();
+                        }
+                    }
+                    let loc = lv.loc.min(text.len());
+                    frames.push(ContextFrame::File {
+                        line: lv.line,
+                        text,
+                        loc,
+                    });
+                }
+                Level::Tokens(t) => frames.push(ContextFrame::Tokens {
+                    list: t.list.clone(),
+                    pos: t.pos,
+                }),
+            }
+        }
+        frames
+    }
+
+    /// Files opened and closed since the last call, in order.
+    pub fn take_file_events(&mut self) -> Vec<FileEvent> {
+        std::mem::take(&mut self.file_events)
+    }
+
+    /// How many traced files are still open.
+    ///
+    /// TeX prints ` )` for each of them when the run ends with files still
+    /// open (`final_cleanup`, tex.web:24386).
+    #[must_use]
+    pub fn open_file_count(&self) -> usize {
+        self.levels
+            .iter()
+            .filter(|level| matches!(level, Level::File(lv) if lv.source.is_file()))
+            .count()
     }
 
     /// The tokens of `source`, read to its end, with the input stack and the
@@ -637,7 +719,7 @@ impl Lexer {
         // `\endinput` ends the file here, not where the bytes run out: the
         // rest of the line it was on is still read (tex.web:7557).
         if lv.force_eof {
-            self.levels.pop();
+            self.pop_file();
             return false;
         }
         match lv.source.read_line(&mut lv.buf) {
@@ -656,9 +738,22 @@ impl Lexer {
             }
             // End of this file: pop it.  The caller re-examines the stack.
             Ok(None) | Err(_) => {
-                self.levels.pop();
+                self.pop_file();
                 false
             }
+        }
+    }
+
+    /// Pop the top file level and, when it was a real file, note the close
+    /// the transcript prints.
+    fn pop_file(&mut self) {
+        let traced = matches!(
+            self.levels.last(),
+            Some(Level::File(lv)) if lv.source.is_file()
+        );
+        self.levels.pop();
+        if traced {
+            self.file_events.push(FileEvent::Close);
         }
     }
 

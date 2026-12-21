@@ -19,6 +19,23 @@ pub trait Source {
 
     /// A name for diagnostics.
     fn name(&self) -> &str;
+
+    /// Whether this is a file TeX names in the transcript.
+    ///
+    /// A token list or a `\scantokens` buffer is read like a file but is not
+    /// one: `start_input` prints `(` and the name only for a real file
+    /// (tex.web:10392), and the matching `)` comes from `end_file_reading`
+    /// (tex.web:7572).
+    fn is_file(&self) -> bool {
+        false
+    }
+}
+
+/// A file the transcript must name, in the order TeX opens and closes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileEvent {
+    Open(String),
+    Close,
 }
 
 /// Bytes in memory.
@@ -26,6 +43,7 @@ pub struct BytesSource {
     name: String,
     data: Vec<u8>,
     pos: usize,
+    file: bool,
 }
 
 impl BytesSource {
@@ -35,13 +53,23 @@ impl BytesSource {
             name: name.into(),
             data: data.into(),
             pos: 0,
+            file: false,
+        }
+    }
+
+    /// Bytes that are a file, so the transcript names them.
+    #[must_use]
+    pub fn file(name: impl Into<String>, data: impl Into<Vec<u8>>) -> Self {
+        Self {
+            file: true,
+            ..Self::new(name, data)
         }
     }
 
     pub fn from_path(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref();
         let data = std::fs::read(path)?;
-        Ok(Self::new(path.display().to_string(), data))
+        Ok(Self::file(path.display().to_string(), data))
     }
 
     /// The whole content, for diagnostics and tests.
@@ -77,6 +105,10 @@ impl Source for BytesSource {
 
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn is_file(&self) -> bool {
+        self.file
     }
 }
 
