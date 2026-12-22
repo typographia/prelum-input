@@ -76,6 +76,19 @@ fn single_token_pushback_is_a_one_token_level() {
     assert!(lx.context_frames().is_empty());
 }
 
+#[test]
+fn exhausted_token_lists_are_recycled() {
+    let mut lx = lexer(b"");
+    let mut buffer = lx.take_token_buffer(16);
+    buffer.push((Token::Char('a', Catcode::Other), SourceSpan::SYNTHETIC));
+    lx.push_tokens(buffer);
+    assert_eq!(lx.next_token(), Some(Token::Char('a', Catcode::Other)));
+    assert_eq!(lx.next_token(), None);
+    let reused = lx.take_token_buffer(16);
+    assert!(reused.capacity() >= 16);
+    assert!(reused.is_empty());
+}
+
 // ----------------------------------------------------------------
 // enum-comparable.LexState
 // ----------------------------------------------------------------

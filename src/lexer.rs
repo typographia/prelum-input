@@ -148,6 +148,8 @@ pub struct Lexer {
     /// The tokens the token levels hold together, and whether that has
     /// passed `MEM_MAX`.
     tokens_held: usize,
+    /// Exhausted token-list buffers kept for the next macro call.
+    token_pool: Vec<Vec<Spanned>>,
     overflowed: bool,
     state: State,
     align_state: i32,
@@ -186,6 +188,7 @@ impl Lexer {
             interner,
             levels: Vec::new(),
             tokens_held: 0,
+            token_pool: Vec::new(),
             overflowed: false,
             state: State::NewLine,
             align_state: 0,
@@ -343,6 +346,27 @@ impl Lexer {
         self.push_level(list, false);
     }
 
+    /// A cleared token buffer from the reclamation pool, with room for
+    /// `capacity` tokens.  A macro call uses this for the list it expands,
+    /// so a long document reuses the same few buffers instead of allocating
+    /// one per call.
+    #[must_use]
+    pub fn take_token_buffer(&mut self, capacity: usize) -> Vec<Spanned> {
+        let mut buffer = self.token_pool.pop().unwrap_or_default();
+        buffer.clear();
+        if buffer.capacity() < capacity {
+            buffer.reserve(capacity - buffer.len());
+        }
+        buffer
+    }
+
+    fn recycle_token_list(&mut self, mut list: Vec<Spanned>) {
+        if list.capacity() > 0 && list.capacity() <= 4096 && self.token_pool.len() < 16 {
+            list.clear();
+            self.token_pool.push(list);
+        }
+    }
+
     /// Push an alignment's `u` template.  Unlike every other token list it
     /// ends the column's `u` part by running out: `end_token_list` sets
     /// `align_state` to zero there instead of reading a marker token
@@ -412,6 +436,7 @@ impl Lexer {
             if t.u_template {
                 self.align_state = 0;
             }
+            self.recycle_token_list(t.list);
         }
     }
 
@@ -707,15 +732,7 @@ impl Lexer {
             return Step::NotList;
         };
         if lv.pos >= lv.len() {
-            let saved = lv.saved_state;
-            let u_template = lv.u_template;
-            let held = lv.len();
-            self.levels.pop();
-            self.tokens_held = self.tokens_held.saturating_sub(held);
-            self.state = saved;
-            if u_template {
-                self.align_state = 0;
-            }
+            self.pop_level();
             return Step::Popped;
         }
         let (token, span) = lv.get(lv.pos).expect("pos is below len");
