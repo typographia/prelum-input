@@ -10,7 +10,9 @@
 //! the endline character, so an input that ends mid-line produces a space token
 //! before end-of-input.
 
-use prelum_input::{BytesSource, Catcode, CatcodeTable, Cs, Lexer, State, Token};
+use prelum_input::{
+    BytesSource, Catcode, CatcodeTable, ContextFrame, Cs, Lexer, SourceSpan, State, Token,
+};
 
 /// A space token.  Rendered as U+2423 so that it is visible in a diff.
 const SP: &str = "\u{2423}";
@@ -52,6 +54,26 @@ fn render(lx: &Lexer, t: Token) -> String {
 fn toks(src: &str) -> Vec<String> {
     let (tokens, lx) = lex(src);
     tokens.into_iter().map(|t| render(&lx, t)).collect()
+}
+
+// ----------------------------------------------------------------
+// input_stack: P3
+// ----------------------------------------------------------------
+
+#[test]
+fn single_token_pushback_is_a_one_token_level() {
+    let mut lx = lexer(b"");
+    let pushed = (Token::Char('{', Catcode::BeginGroup), SourceSpan::SYNTHETIC);
+    lx.push_single_token(pushed);
+    let frames = lx.context_frames();
+    assert!(matches!(frames.first(), Some(ContextFrame::Tokens { list, pos: 0 }) if list == &[pushed]));
+    assert_eq!(
+        lx.next_token(),
+        Some(Token::Char('{', Catcode::BeginGroup))
+    );
+    assert_eq!(lx.align_state(), 1);
+    assert_eq!(lx.next_token(), None);
+    assert!(lx.context_frames().is_empty());
 }
 
 // ----------------------------------------------------------------

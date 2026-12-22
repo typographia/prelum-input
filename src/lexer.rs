@@ -54,6 +54,9 @@ struct FileLevel {
 
 struct TokenLevel {
     list: Vec<Spanned>,
+    /// A one-token level (back_input and similar) avoids allocating a Vec.
+    /// When set, `list` is empty and this token is at position zero.
+    single: Option<Spanned>,
     pos: usize,
     /// The state to restore when the list is exhausted: `push_input` saves
     /// `cur_input` whole, and `state` is part of it (`tex.web:6946`).
@@ -64,6 +67,22 @@ struct TokenLevel {
     /// what a look-ahead sees.  `\futurelet` in `\pgf@matrix@startcell`
     /// depends on that.
     u_template: bool,
+}
+
+impl TokenLevel {
+    fn len(&self) -> usize {
+        usize::from(self.single.is_some()) + self.list.len()
+    }
+
+    fn get(&self, pos: usize) -> Option<Spanned> {
+        if let Some(token) = self.single {
+            if pos == 0 {
+                return Some(token);
+            }
+            return self.list.get(pos - 1).copied();
+        }
+        self.list.get(pos).copied()
+    }
 }
 
 enum Level {
@@ -236,10 +255,14 @@ impl Lexer {
                         loc,
                     });
                 }
-                Level::Tokens(t) => frames.push(ContextFrame::Tokens {
-                    list: t.list.clone(),
-                    pos: t.pos,
-                }),
+                Level::Tokens(t) => {
+                    let list = if let Some(token) = t.single {
+                        vec![token]
+                    } else {
+                        t.list.clone()
+                    };
+                    frames.push(ContextFrame::Tokens { list, pos: t.pos });
+                }
             }
         }
         frames
@@ -326,10 +349,29 @@ impl Lexer {
     /// (tex.web:7007), which is what lets `\futurelet` inside the template
     /// look at the cell.
     pub fn push_u_template(&mut self, list: Vec<Spanned>) {
-        self.push_level(list, true);
+        self.push_level_parts(list, None, true);
+    }
+
+    /// Push one token without allocating a one-element token vector.
+    pub fn push_single_token(&mut self, token: Spanned) {
+        self.push_level_parts(Vec::new(), Some(token), false);
+    }
+
+    /// Push a one-token alignment template.
+    pub fn push_single_u_template(&mut self, token: Spanned) {
+        self.push_level_parts(Vec::new(), Some(token), true);
     }
 
     fn push_level(&mut self, list: Vec<Spanned>, u_template: bool) {
+        self.push_level_parts(list, None, u_template);
+    }
+
+    fn push_level_parts(
+        &mut self,
+        list: Vec<Spanned>,
+        single: Option<Spanned>,
+        u_template: bool,
+    ) {
         // A level whose tokens have all been read would be popped by the
         // next read anyway; popping it here keeps a macro that expands to
         // itself from leaving one dead level per expansion on the stack.
@@ -337,7 +379,7 @@ impl Lexer {
         // current token list instead of pushing a level (tex.web:3244).
         loop {
             let exhausted = match self.levels.last() {
-                Some(Level::Tokens(t)) => t.pos >= t.list.len(),
+                Some(Level::Tokens(t)) => t.pos >= t.len(),
                 _ => false,
             };
             if !exhausted {
@@ -347,12 +389,13 @@ impl Lexer {
         }
         self.levels.push(Level::Tokens(TokenLevel {
             list,
+            single,
             pos: 0,
             saved_state: self.state,
             u_template,
         }));
         let held = match self.levels.last() {
-            Some(Level::Tokens(t)) => t.list.len(),
+            Some(Level::Tokens(t)) => t.len(),
             _ => 0,
         };
         self.tokens_held = self.tokens_held.saturating_add(held);
@@ -364,7 +407,7 @@ impl Lexer {
     /// Pop the top token list, `end_token_list` (tex.web:6998).
     fn pop_level(&mut self) {
         if let Some(Level::Tokens(t)) = self.levels.pop() {
-            self.tokens_held = self.tokens_held.saturating_sub(t.list.len());
+            self.tokens_held = self.tokens_held.saturating_sub(t.len());
             self.state = t.saved_state;
             if t.u_template {
                 self.align_state = 0;
@@ -663,10 +706,10 @@ impl Lexer {
         let Some(Level::Tokens(lv)) = self.levels.last_mut() else {
             return Step::NotList;
         };
-        if lv.pos >= lv.list.len() {
+        if lv.pos >= lv.len() {
             let saved = lv.saved_state;
             let u_template = lv.u_template;
-            let held = lv.list.len();
+            let held = lv.len();
             self.levels.pop();
             self.tokens_held = self.tokens_held.saturating_sub(held);
             self.state = saved;
@@ -675,7 +718,7 @@ impl Lexer {
             }
             return Step::Popped;
         }
-        let (token, span) = lv.list[lv.pos];
+        let (token, span) = lv.get(lv.pos).expect("pos is below len");
         lv.pos += 1;
         match token {
             Token::Char('{', Catcode::BeginGroup) => self.align_state += 1,
