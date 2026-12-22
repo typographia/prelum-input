@@ -3,6 +3,7 @@
 use crate::catcode::Catcode;
 use crate::span::SourceSpan;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 /// A control sequence, interned to a dense index.
 ///
@@ -120,7 +121,7 @@ pub enum NameKind {
 /// able to tell.  Merging them would silently change the meaning of every
 /// such test, which is why `intern_single` and `intern_active` are separate.
 pub struct Interner {
-    names: Vec<Box<[u8]>>,
+    names: Vec<Rc<[u8]>>,
     /// The single-character namespace for 0..=255, and the sparse one above
     /// it.  A character token's code is a Unicode scalar under `xetex`, so
     /// the table is unbounded; keeping 0..=255 as an array leaves the common
@@ -129,7 +130,7 @@ pub struct Interner {
     single_wide: BTreeMap<u32, Cs>,
     active: [Option<Cs>; 256],
     active_wide: BTreeMap<u32, Cs>,
-    multi: HashMap<Box<[u8]>, Cs>,
+    multi: HashMap<Rc<[u8]>, Cs>,
 }
 
 /// The character a name of one character names: its byte for 0..=255, or the
@@ -165,13 +166,13 @@ pub fn push_char_code(out: &mut Vec<u8>, code: u32) {
 
 /// The bytes an interner stores for a single-character name: the byte itself
 /// below 256, and UTF-8 above it.
-fn name_of_code(code: u32) -> Box<[u8]> {
+fn name_of_code(code: u32) -> Rc<[u8]> {
     if code < 256 {
-        vec![u8::try_from(code).expect("below 256")].into()
+        Rc::from([u8::try_from(code).expect("below 256")].as_slice())
     } else {
         let c = char::from_u32(code).unwrap_or('\u{FFFD}');
         let mut buf = [0u8; 4];
-        c.encode_utf8(&mut buf).as_bytes().to_vec().into()
+        Rc::from(c.encode_utf8(&mut buf).as_bytes())
     }
 }
 
@@ -230,9 +231,9 @@ impl Interner {
         if let Some(&cs) = self.multi.get(name) {
             return cs;
         }
-        let boxed: Box<[u8]> = name.into();
-        let cs = self.alloc(boxed.clone());
-        self.multi.insert(boxed, cs);
+        let shared: Rc<[u8]> = Rc::from(name);
+        let cs = self.alloc(Rc::clone(&shared));
+        self.multi.insert(shared, cs);
         cs
     }
 
@@ -285,7 +286,7 @@ impl Interner {
         }
     }
 
-    fn alloc(&mut self, name: Box<[u8]>) -> Cs {
+    fn alloc(&mut self, name: Rc<[u8]>) -> Cs {
         let cs =
             Cs(u32::try_from(self.names.len()).expect("more than 4 billion control sequences"));
         self.names.push(name);
@@ -355,3 +356,23 @@ impl Interner {
 }
 
 // PORT STATUS: confidence=high todos=0 spec=none (identity, not behaviour)
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interned_multi_name_is_shared_between_tables() {
+        let mut interner = Interner::new();
+        let cs = interner.intern_multi(b"alpha");
+        let stored = &interner.names[cs.index() as usize];
+        let key = interner
+            .multi
+            .keys()
+            .find(|key| key.as_ref() == b"alpha")
+            .expect("the hashed namespace holds the name");
+        assert!(Rc::ptr_eq(stored, key));
+        assert_eq!(interner.intern_multi(b"alpha"), cs);
+        assert_eq!(interner.name(cs), b"alpha");
+    }
+}

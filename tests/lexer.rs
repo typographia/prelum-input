@@ -37,7 +37,7 @@ fn lex(src: &str) -> (Vec<Token>, Lexer) {
 fn render(lx: &Lexer, t: Token) -> String {
     match t {
         Token::Char(' ', _) => SP.to_string(),
-        Token::Char(c, _) => char::from(c).to_string(),
+        Token::Char(c, _) => c.to_string(),
         Token::Cs(cs) => match lx.interner().name(cs) {
             [] => "\\<null>".to_string(),
             b"\r" => CTRL_M.to_string(),
