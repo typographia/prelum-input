@@ -11,7 +11,7 @@
 //! before end-of-input.
 
 use prelum_input::{
-    BytesSource, Catcode, CatcodeTable, ContextFrame, Cs, Lexer, SourceSpan, State, Token,
+    BytesSource, Catcode, CatcodeTable, ContextFrame, Cs, FileEvent, Lexer, SourceSpan, State, Token,
 };
 
 /// A space token.  Rendered as U+2423 so that it is visible in a diff.
@@ -74,6 +74,21 @@ fn single_token_pushback_is_a_one_token_level() {
     assert_eq!(lx.align_state(), 1);
     assert_eq!(lx.next_token(), None);
     assert!(lx.context_frames().is_empty());
+}
+
+#[test]
+fn isolated_input_events_do_not_escape() {
+    let mut lx = Lexer::new(CatcodeTable::plain());
+    lx.push(Box::new(BytesSource::file("test", b"a".to_vec())));
+    let saved = lx.isolate_input();
+    lx.push(Box::new(BytesSource::file("inner", b"b".to_vec())));
+    assert_eq!(lx.next_token(), Some(Token::Char('b', Catcode::Letter)));
+    lx.restore_input(saved);
+    assert_eq!(
+        lx.take_file_events(),
+        vec![FileEvent::Open("test".to_string())]
+    );
+    assert_eq!(lx.next_token(), Some(Token::Char('a', Catcode::Letter)));
 }
 
 #[test]

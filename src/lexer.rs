@@ -112,6 +112,7 @@ pub enum ContextFrame {
 pub struct SavedInput {
     levels: Vec<Level>,
     state: State,
+    file_events: Vec<FileEvent>,
 }
 
 /// What one step over the top input level did.
@@ -319,6 +320,10 @@ impl Lexer {
         SavedInput {
             levels: std::mem::take(&mut self.levels),
             state: self.state,
+            // Events produced by the isolated input must not escape into the
+            // document's file trace: the stack they describe is not the one
+            // that comes back.
+            file_events: std::mem::take(&mut self.file_events),
         }
     }
 
@@ -326,6 +331,7 @@ impl Lexer {
     pub fn restore_input(&mut self, saved: SavedInput) {
         self.levels = saved.levels;
         self.state = saved.state;
+        self.file_events = saved.file_events;
     }
 
     /// `\endinput` (`tex.web:7557`): the file being read ends at the next
