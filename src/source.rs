@@ -8,6 +8,8 @@
 use std::io;
 use std::path::Path;
 
+use crate::span::SourceId;
+
 /// A file, a string, or a blob from a `FileProvider`.
 pub trait Source {
     /// Read the next line, without its terminator.
@@ -34,8 +36,8 @@ pub trait Source {
 /// A file the transcript must name, in the order TeX opens and closes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileEvent {
-    Open(String),
-    Close,
+    Open { id: SourceId, name: String },
+    Close { id: SourceId },
 }
 
 /// Bytes in memory.

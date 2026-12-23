@@ -212,12 +212,14 @@ impl Lexer {
     /// Push a file.  The most recently pushed level is read first, which is
     /// what makes `\input` work.
     pub fn push(&mut self, source: Box<dyn Source>) {
-        if source.is_file() {
-            self.file_events
-                .push(FileEvent::Open(source.name().to_string()));
-        }
         let id = SourceId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
+        if source.is_file() {
+            self.file_events.push(FileEvent::Open {
+                id,
+                name: source.name().to_string(),
+            });
+        }
         self.levels.push(Level::File(FileLevel {
             source,
             buf: Vec::new(),
@@ -813,13 +815,13 @@ impl Lexer {
     /// Pop the top file level and, when it was a real file, note the close
     /// the transcript prints.
     fn pop_file(&mut self) {
-        let traced = matches!(
-            self.levels.last(),
-            Some(Level::File(lv)) if lv.source.is_file()
-        );
+        let traced = match self.levels.last() {
+            Some(Level::File(lv)) if lv.source.is_file() => Some(lv.id),
+            _ => None,
+        };
         self.levels.pop();
-        if traced {
-            self.file_events.push(FileEvent::Close);
+        if let Some(id) = traced {
+            self.file_events.push(FileEvent::Close { id });
         }
     }
 

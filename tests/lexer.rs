@@ -11,7 +11,7 @@
 //! before end-of-input.
 
 use prelum_input::{
-    BytesSource, Catcode, CatcodeTable, ContextFrame, Cs, FileEvent, Lexer, SourceSpan, State, Token,
+    BytesSource, Catcode, CatcodeTable, ContextFrame, Cs, FileEvent, Lexer, SourceId, SourceSpan, State, Token,
 };
 
 /// A space token.  Rendered as U+2423 so that it is visible in a diff.
@@ -86,7 +86,10 @@ fn isolated_input_events_do_not_escape() {
     lx.restore_input(saved);
     assert_eq!(
         lx.take_file_events(),
-        vec![FileEvent::Open("test".to_string())]
+        vec![FileEvent::Open {
+            id: SourceId(0),
+            name: "test".to_string()
+        }]
     );
     assert_eq!(lx.next_token(), Some(Token::Char('a', Catcode::Letter)));
 }
