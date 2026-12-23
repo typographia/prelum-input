@@ -10,6 +10,13 @@ use std::path::Path;
 
 use crate::span::SourceId;
 
+/// Name and source line of the synthetic end-of-input marker a tracked
+/// source appends after its last real line.  The lexer recognizes the line
+/// by its bytes before applying catcodes, so `\@sanitize` cannot turn the
+/// marker into ordinary characters that a message would print.
+pub const SYNTHETIC_EOF_NAME: &[u8] = b"prelumeofsentinelinternal";
+pub const SYNTHETIC_EOF_LINE: &[u8] = b"\\prelumeofsentinelinternal";
+
 /// A file, a string, or a blob from a `FileProvider`.
 pub trait Source {
     /// Read the next line, without its terminator.
@@ -21,6 +28,15 @@ pub trait Source {
 
     /// A name for diagnostics.
     fn name(&self) -> &str;
+
+    /// Whether this line is a source's synthetic end-of-input marker.
+    ///
+    /// The default is `false`; a source that appends a marker line can opt in
+    /// so the lexer emits it as a control sequence without tokenizing its
+    /// bytes under the current catcodes.
+    fn synthetic_eof_marker(&self, _line: &[u8]) -> bool {
+        false
+    }
 
     /// Whether this is a file TeX names in the transcript.
     ///

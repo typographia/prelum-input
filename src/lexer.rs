@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 
 use crate::catcode::{Catcode, CatcodeTable};
 use crate::personality::Personality;
-use crate::source::{FileEvent, Source};
+use crate::source::{FileEvent, Source, SYNTHETIC_EOF_NAME};
 use crate::span::{SourceId, SourceSpan};
 use crate::token::{Cs, Interner, Spanned, Token};
 
@@ -49,6 +49,8 @@ struct FileLevel {
     /// `force_eof`: `\endinput` was read, so the file ends at the next
     /// line boundary instead of at the next `read_line` (`tex.web:7557`).
     force_eof: bool,
+    /// The current line is a tracked source's synthetic end-of-input marker.
+    synthetic_eof: bool,
     id: SourceId,
 }
 
@@ -155,6 +157,7 @@ pub struct Lexer {
     state: State,
     align_state: i32,
     par: Cs,
+    eof_sentinel: Cs,
     span: SourceSpan,
     endlinechar: Option<u8>,
     next_id: u32,
@@ -180,6 +183,7 @@ impl Lexer {
         let mut interner = Interner::new();
         // `\par` is hashed, not a control symbol: three letters.
         let par = interner.intern_multi(b"par");
+        let eof_sentinel = interner.intern_multi(SYNTHETIC_EOF_NAME);
         let mut tables = BTreeMap::new();
         tables.insert(0, catcodes.clone());
         Self {
@@ -194,6 +198,7 @@ impl Lexer {
             state: State::NewLine,
             align_state: 0,
             par,
+            eof_sentinel,
             span: SourceSpan::SYNTHETIC,
             // \endlinechar defaults to 13 (tex.web:4900).
             endlinechar: Some(13),
@@ -228,6 +233,7 @@ impl Lexer {
             line_start: 0,
             line: 0,
             force_eof: false,
+            synthetic_eof: false,
             id,
         }));
     }
@@ -593,6 +599,22 @@ impl Lexer {
 
             // A character must be available; if the line is finished, move on.
             loop {
+                // A tracked source's synthetic EOF line is emitted as one
+                // control sequence, whatever the current catcodes are.  Under
+                // `\@sanitize` the backslash is not an escape, so tokenizing
+                // the marker as text would leak it into a `\message`.  Check
+                // before the line check: `advance_line` may just have loaded
+                // the marker line.
+                if let Some(Level::File(lv)) = self.levels.last_mut() {
+                    if lv.synthetic_eof {
+                        lv.synthetic_eof = false;
+                        lv.loc = lv.limit;
+                        let id = lv.id;
+                        let at = lv.line_start;
+                        self.span = SourceSpan::new(id, at, at);
+                        return Some(Token::Cs(self.eof_sentinel));
+                    }
+                }
                 match self.levels.last() {
                     None => return None,
                     Some(Level::File(lv)) if lv.loc < lv.limit => break,
@@ -796,6 +818,7 @@ impl Lexer {
                 lv.line += 1;
                 lv.loc = 0;
                 lv.limit = lv.buf.len();
+                lv.synthetic_eof = lv.source.synthetic_eof_marker(&lv.buf);
                 if let Some(e) = endlinechar {
                     lv.buf.push(e);
                     lv.limit += 1;

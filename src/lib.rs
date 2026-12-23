@@ -32,7 +32,9 @@ pub use paragraph::{
     Chunk, ChunkConfig, ParagraphRegion,
 };
 pub use personality::Personality;
-pub use source::{BytesSource, FileEvent, Source};
+pub use source::{
+    BytesSource, FileEvent, Source, SYNTHETIC_EOF_LINE, SYNTHETIC_EOF_NAME,
+};
 pub use span::{SourceId, SourceSpan};
 pub use store::{ContentStore, HostStorage, HostStore, MemoryHost, MemoryStore};
 pub use token::{name_code, push_char_code, Cs, Interner, NameKind, Spanned, Token};
