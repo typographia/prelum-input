@@ -11,7 +11,7 @@
 //! before end-of-input.
 
 use prelum_input::{
-    BytesSource, Catcode, CatcodeTable, ContextFrame, Cs, FileEvent, Lexer, SourceId, SourceSpan, State, Token,
+    BytesSource, Catcode, CatcodeTable, ContextFrame, Cs, FileEvent, Lexer, Source, SourceId, SourceSpan, State, Token,
 };
 
 /// A space token.  Rendered as U+2423 so that it is visible in a diff.
@@ -361,6 +361,19 @@ fn rule_success_space_in_mid_line() {
 }
 
 #[test]
+fn a_line_drops_its_trailing_spaces() {
+    // input_ln removes trailing blanks from the buffer (tex.web:955), so even
+    // an active space at the end of a line (verbatim) leaves no token.
+    let mut source = BytesSource::new("test", b"a  \nb \r\n".to_vec());
+    let mut line = Vec::new();
+    assert_eq!(source.read_line(&mut line).expect("read"), Some(0));
+    assert_eq!(line, b"a");
+    line.clear();
+    assert_eq!(source.read_line(&mut line).expect("read"), Some(4));
+    assert_eq!(line, b"b");
+}
+
+#[test]
 fn rule_failure_space_in_mid_line_1() {
     // At the start of a line the space is not in mid_line and produces nothing.
     assert_eq!(toks(" a"), ["a", SP]);
@@ -648,10 +661,12 @@ fn cs_name_is_one_other_character() {
 fn cs_name_control_space() {
     // `\ ` is a name, and like a letter name it is followed by skipped blanks.
     assert_eq!(toks("\\ a"), ["\\ ", "a", SP]);
-    let (tokens, lx) = lex("\\ ");
-    match tokens.as_slice() {
-        [Token::Cs(cs)] => assert_eq!(lx.interner().name(*cs), b" "),
-        other => panic!("expected one control space, got {other:?}"),
+    // A trailing blank is stripped (input_ln), so a control space has to be
+    // followed by a nonblank on the same line.
+    let (tokens, lx) = lex("\\ x");
+    match tokens.first() {
+        Some(Token::Cs(cs)) => assert_eq!(lx.interner().name(*cs), b" "),
+        _ => panic!("expected a control space, got {tokens:?}"),
     }
 }
 

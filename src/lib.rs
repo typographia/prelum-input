@@ -25,7 +25,7 @@ pub use catcode::{Catcode, CatcodeTable};
 pub use digest::{content_digest, token_digest, visible_bytes, Digest, Sha256};
 pub use document::{run_to_fixed_point, run_to_fixed_point_memo, DocumentMemo, DocumentState, RoundStop};
 pub use key::KeyBuilder;
-pub use lexer::{ContextFrame, Lexer, State, MEM_MAX};
+pub use lexer::{ContextFrame, Lexer, LexerNotice, State, MEM_MAX};
 pub use memo::{Memo, MemoStats};
 pub use paragraph::{
     content_defined_chunks, content_defined_chunks_default, paragraph_cuts, split_paragraphs,

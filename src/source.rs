@@ -118,6 +118,11 @@ impl Source for BytesSource {
                 _ => out.push(b),
             }
         }
+        // input_ln drops trailing blanks from each line (tex.web:955): they
+        // are not tokens, even under catcodes that keep spaces (verbatim).
+        while out.last() == Some(&b' ') {
+            out.pop();
+        }
         Ok(Some(start))
     }
 

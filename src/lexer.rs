@@ -109,6 +109,19 @@ pub enum ContextFrame {
     },
 }
 
+/// A diagnostic the lexer found while reading bytes, reported by the
+/// interpreter when it next drains the queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LexerNotice {
+    /// XeTeX's `bad_utf8_warning` (xetex.web:16912): an invalid byte or
+    /// sequence on this line became U+FFFD.
+    InvalidUtf8 { line: u32 },
+    /// TeX's invalid-character error (tex.web:7318): the scanner read a
+    /// character whose catcode is 15.  `text` is the line with the endline
+    /// character removed and `loc` the byte offset after the character.
+    InvalidCharacter { line: u32, text: Vec<u8>, loc: usize },
+}
+
 /// The input stack, taken off by `Lexer::isolate_input` and given back by
 /// `Lexer::restore_input`.
 pub struct SavedInput {
@@ -169,6 +182,8 @@ pub struct Lexer {
     /// (tex.web:10392, 7572); a token list or `\scantokens` buffer is not a
     /// file and produces no event.
     file_events: Vec<FileEvent>,
+    /// Errors and warnings found while decoding input bytes.
+    notices: Vec<LexerNotice>,
 }
 
 impl Lexer {
@@ -205,6 +220,7 @@ impl Lexer {
             next_id: 0,
             personality,
             file_events: Vec::new(),
+            notices: Vec::new(),
         }
     }
 
@@ -285,6 +301,11 @@ impl Lexer {
         std::mem::take(&mut self.file_events)
     }
 
+    /// Warnings and errors the line decoder produced since the last call.
+    pub fn take_notices(&mut self) -> Vec<LexerNotice> {
+        std::mem::take(&mut self.notices)
+    }
+
     /// How many traced files are still open.
     ///
     /// TeX prints ` )` for each of them when the run ends with files still
@@ -308,11 +329,22 @@ impl Lexer {
         // into the level underneath when a file ends, and the tokens of the
         // file being read must not run into the rest of the document.
         let saved = self.isolate_input();
+        let saved_align = self.align_state;
+        // `read_toks` (tex.web:9455) scans the line with `align_state` at its
+        // base and restores it afterwards.  An unmatched `}` drops that token
+        // and the rest of the line (tex.web:9476): the tokens before it stay,
+        // and the line does not unbalance the document.
+        self.align_state = 0;
         self.push(source);
         let mut out = Vec::new();
         while let Some(token) = self.next_token() {
+            if self.align_state < 0 {
+                self.align_state = 0;
+                break;
+            }
             out.push(token);
         }
+        self.align_state = saved_align;
         self.restore_input(saved);
         out
     }
@@ -357,7 +389,13 @@ impl Lexer {
     /// Push a token list — a macro body, or a token put back by
     /// `\expandafter`.  `begin_token_list` (`tex.web:6971`).
     pub fn push_tokens(&mut self, list: Vec<Spanned>) {
-        self.push_level(list, false);
+        self.push_level_parts(list, None, false, false);
+    }
+
+    /// Push a macro body after dropping depleted token lists, as
+    /// `macro_call` does before `begin_token_list` (tex.web:8003).
+    pub fn push_tokens_cleanup(&mut self, list: Vec<Spanned>) {
+        self.push_level_parts(list, None, false, true);
     }
 
     /// A cleared token buffer from the reclamation pool, with room for
@@ -387,21 +425,17 @@ impl Lexer {
     /// (tex.web:7007), which is what lets `\futurelet` inside the template
     /// look at the cell.
     pub fn push_u_template(&mut self, list: Vec<Spanned>) {
-        self.push_level_parts(list, None, true);
+        self.push_level_parts(list, None, true, true);
     }
 
     /// Push one token without allocating a one-element token vector.
     pub fn push_single_token(&mut self, token: Spanned) {
-        self.push_level_parts(Vec::new(), Some(token), false);
+        self.push_level_parts(Vec::new(), Some(token), false, true);
     }
 
     /// Push a one-token alignment template.
     pub fn push_single_u_template(&mut self, token: Spanned) {
-        self.push_level_parts(Vec::new(), Some(token), true);
-    }
-
-    fn push_level(&mut self, list: Vec<Spanned>, u_template: bool) {
-        self.push_level_parts(list, None, u_template);
+        self.push_level_parts(Vec::new(), Some(token), true, true);
     }
 
     fn push_level_parts(
@@ -409,21 +443,22 @@ impl Lexer {
         list: Vec<Spanned>,
         single: Option<Spanned>,
         u_template: bool,
+        cleanup: bool,
     ) {
-        // A level whose tokens have all been read would be popped by the
-        // next read anyway; popping it here keeps a macro that expands to
-        // itself from leaving one dead level per expansion on the stack.
-        // TeX does not have the problem: back_input prepends to the
-        // current token list instead of pushing a level (tex.web:3244).
-        loop {
-            let exhausted = match self.levels.last() {
-                Some(Level::Tokens(t)) => t.pos >= t.len(),
-                _ => false,
-            };
-            if !exhausted {
-                break;
+        // `macro_call` and `back_input` drop depleted token lists before
+        // pushing (tex.web:7025, 8003); other `begin_token_list` callers do
+        // not, so an exhausted frame stays visible as the error context.
+        if cleanup {
+            loop {
+                let exhausted = match self.levels.last() {
+                    Some(Level::Tokens(t)) => t.pos >= t.len(),
+                    _ => false,
+                };
+                if !exhausted {
+                    break;
+                }
+                self.pop_level();
             }
-            self.pop_level();
         }
         self.levels.push(Level::Tokens(TokenLevel {
             list,
@@ -654,15 +689,13 @@ impl Lexer {
                 match cat {
                     Catcode::Escape => return Some(self.scan_control_sequence(at)),
                     Catcode::Superscript => {
-                        // `^^41` is `A` (tex.web:7379).  The reduction rewrites
-                        // the buffer, and the reduced character is then digested
-                        // again from the top, so `^^5e^41` — `^^5e` is `^` — is
-                        // also `A`.
-                        if self.caret_expand(at) {
-                            // A reduction writes one byte, so what stands at
-                            // `at` is a character code as it is -- not the
-                            // head of a UTF-8 sequence.
-                            ch = self.file_ref().map_or(ch, |lv| char::from(lv.buf[at]));
+                        // `^^41` is `A` (tex.web:7379).  The reduction only
+                        // advances `loc` and changes the character; the line
+                        // buffer stays as written, so an error context still
+                        // prints `^^41` (the control-sequence scanner is the
+                        // only place TeX rewrites the buffer, tex.web:7444).
+                        if let Some(reduced) = self.caret_reduce(ch) {
+                            ch = reduced;
                             continue 'reswitch;
                         }
                         self.state = State::MidLine;
@@ -675,10 +708,30 @@ impl Lexer {
                         return Some(self.emit(Token::Char(ch, cat), at));
                     }
                     Catcode::Invalid => {
-                        // `goto restart` (tex.web:7317): the character is dropped
-                        // and scanning resumes at the *next character*, not the
-                        // next line, with `state` unchanged.
+                        // `<Decry the invalid character and |goto restart|>`
+                        // (tex.web:7317): report the error and drop the
+                        // character, with `state` unchanged.
                         self.span = self.span_at(at);
+                        let captured = match self.levels.last() {
+                            Some(Level::File(lv)) => {
+                                let mut text = lv.buf.clone();
+                                if let Some(e) = self.endlinechar {
+                                    if text.last() == Some(&e) {
+                                        text.pop();
+                                    }
+                                }
+                                let loc = lv.loc.min(text.len());
+                                Some((lv.line, text, loc))
+                            }
+                            _ => None,
+                        };
+                        if let Some((line, text, loc)) = captured {
+                            self.notices.push(LexerNotice::InvalidCharacter {
+                                line,
+                                text,
+                                loc,
+                            });
+                        }
                         continue 'restart;
                     }
                     Catcode::EndLine => match self.state {
@@ -768,8 +821,8 @@ impl Lexer {
         let (token, span) = lv.get(lv.pos).expect("pos is below len");
         lv.pos += 1;
         match token {
-            Token::Char('{', Catcode::BeginGroup) => self.align_state += 1,
-            Token::Char('}', Catcode::EndGroup) => self.align_state -= 1,
+            Token::Char(_, Catcode::BeginGroup) => self.align_state += 1,
+            Token::Char(_, Catcode::EndGroup) => self.align_state -= 1,
             _ => {}
         }
         self.span = span;
@@ -803,32 +856,73 @@ impl Lexer {
     /// at the new top of the stack.
     fn advance_line(&mut self) -> bool {
         let endlinechar = self.endlinechar;
-        let Some(lv) = self.file_mut() else {
-            return false;
-        };
-        // `\endinput` ends the file here, not where the bytes run out: the
-        // rest of the line it was on is still read (tex.web:7557).
-        if lv.force_eof {
-            self.pop_file();
-            return false;
-        }
-        match lv.source.read_line(&mut lv.buf) {
-            Ok(Some(start)) => {
-                lv.line_start = start;
-                lv.line += 1;
-                lv.loc = 0;
-                lv.limit = lv.buf.len();
-                lv.synthetic_eof = lv.source.synthetic_eof_marker(&lv.buf);
-                if let Some(e) = endlinechar {
-                    lv.buf.push(e);
-                    lv.limit += 1;
+        let unicode = self.personality.is_unicode();
+        let mut warnings = Vec::new();
+        let result = {
+            let Some(lv) = self.file_mut() else {
+                return false;
+            };
+            // `\endinput` ends the file here, not where the bytes run out: the
+            // rest of the line it was on is still read (tex.web:7557).
+            if lv.force_eof {
+                None
+            } else {
+                match lv.source.read_line(&mut lv.buf) {
+                    Ok(Some(mut start)) => {
+                        // XeTeX's `u_open_in` (XeTeX_ext.c:2588) consumes a
+                        // leading UTF-8 BOM before reading the first line.
+                        if unicode
+                            && lv.line == 0
+                            && lv.buf.starts_with(&[0xEF, 0xBB, 0xBF])
+                        {
+                            lv.buf.drain(..3);
+                            start += 3;
+                        }
+                        lv.line_start = start;
+                        lv.line += 1;
+                        lv.loc = 0;
+                        let raw_len = lv.buf.len();
+                        if unicode {
+                            // Decode the whole line as `get_uni_c` does; each
+                            // bad sequence prints one U+FFFD warning at line
+                            // read time.
+                            let mut at = 0usize;
+                            while at < raw_len {
+                                let (_, len, bad) =
+                                    decode_at_ex(&lv.buf, at, raw_len, true);
+                                if bad {
+                                    warnings.push(lv.line);
+                                }
+                                at += len;
+                            }
+                        }
+                        lv.limit = raw_len;
+                        lv.synthetic_eof = lv.source.synthetic_eof_marker(&lv.buf);
+                        if let Some(e) = endlinechar {
+                            lv.buf.push(e);
+                            lv.limit += 1;
+                        }
+                        Some(true)
+                    }
+                    // End of this file: pop it.  The caller re-examines the stack.
+                    Ok(None) | Err(_) => Some(false),
                 }
+            }
+        };
+        for line in warnings {
+            self.notices.push(LexerNotice::InvalidUtf8 { line });
+        }
+        match result {
+            Some(true) => {
                 // `state:=new_line` before the line is read (tex.web:7261).
                 self.state = State::NewLine;
                 true
             }
-            // End of this file: pop it.  The caller re-examines the stack.
-            Ok(None) | Err(_) => {
+            Some(false) => {
+                self.pop_file();
+                false
+            }
+            None => {
                 self.pop_file();
                 false
             }
@@ -848,16 +942,34 @@ impl Lexer {
         }
     }
 
-    /// `^^` reduction at `at`, where `at` is the index of the first caret.
-    fn caret_expand(&mut self, at: usize) -> bool {
-        let Self {
-            levels, catcodes, ..
-        } = self;
-        let Some(Level::File(lv)) = levels.last_mut() else {
-            return false;
+    /// `<If this sup_mark starts an expanded character...@>`
+    /// (`tex.web:7377`): `^^` plus one or two characters after `ch`, read
+    /// from the raw line without rewriting it.  `None` leaves `^` as an
+    /// ordinary superscript character.
+    fn caret_reduce(&mut self, ch: char) -> Option<char> {
+        let cur = u8::try_from(u32::from(ch)).ok()?;
+        let Level::File(lv) = self.levels.last_mut()? else {
+            return None;
         };
-        let cur = lv.buf[at];
-        reduce_at(&mut lv.buf, &mut lv.limit, at + 1, cur, catcodes)
+        let loc = lv.loc;
+        if loc + 1 >= lv.limit || lv.buf[loc] != cur {
+            return None;
+        }
+        let c = lv.buf[loc + 1];
+        if c >= 0x80 {
+            return None;
+        }
+        let mut at = loc + 2;
+        let mut reduced = if c < 0x40 { c + 0x40 } else { c - 0x40 };
+        if is_hex(c) && at < lv.limit {
+            let cc = lv.buf[at];
+            if is_hex(cc) {
+                at += 1;
+                reduced = hex_value(c) * 16 + hex_value(cc);
+            }
+        }
+        lv.loc = at;
+        Some(char::from(reduced))
     }
 
     fn scan_control_sequence(&mut self, at: usize) -> Token {
@@ -1038,26 +1150,62 @@ enum Name {
 /// UTF-8 sequence becomes one scalar; a byte that does not begin one is taken
 /// as a byte, which is what a character reduced by `^^` needs.
 fn decode_at(buf: &[u8], at: usize, limit: usize, unicode: bool) -> (char, usize) {
+    let (ch, len, _) = decode_at_ex(buf, at, limit, unicode);
+    (ch, len)
+}
+
+/// XeTeX's `get_uni_c` in UTF-8 mode (XeTeX_ext.c:2767): a valid sequence
+/// yields its scalar; a bad byte or sequence is replaced by U+FFFD and
+/// reported; a continuation byte on its own is accepted as U+0080..U+00BF.
+/// The third field is `true` when the sequence was replaced.
+fn decode_at_ex(
+    buf: &[u8],
+    at: usize,
+    limit: usize,
+    unicode: bool,
+) -> (char, usize, bool) {
     let byte = buf[at];
     if !unicode || byte < 0x80 {
-        return (char::from(byte), 1);
+        return (char::from(byte), 1, false);
     }
-    let len = match byte {
-        0xC2..=0xDF => 2,
-        0xE0..=0xEF => 3,
-        0xF0..=0xF4 => 4,
-        _ => return (char::from(byte), 1),
+    let extra: u8 = match byte {
+        0x80..=0xBF => 0,
+        0xC0..=0xDF => 1,
+        0xE0..=0xEF => 2,
+        0xF0..=0xF7 => 3,
+        0xF8..=0xFB => 4,
+        0xFC..=0xFF => 5,
+        _ => 0,
     };
-    if at + len > limit {
-        return (char::from(byte), 1);
+    if extra >= 4 {
+        return ('\u{FFFD}', 1, true);
     }
-    match std::str::from_utf8(&buf[at..at + len]) {
-        Ok(text) => match text.chars().next() {
-            Some(c) => (c, len),
-            None => (char::from(byte), 1),
-        },
-        Err(_) => (char::from(byte), 1),
+    let mut rval = i64::from(byte);
+    let mut consumed = 1usize;
+    let mut got = 0u8;
+    while got < extra {
+        let pos = at + 1 + usize::from(got);
+        if pos >= limit {
+            return ('\u{FFFD}', consumed, true);
+        }
+        let c = buf[pos];
+        if c < 0x80 || c >= 0xC0 {
+            return ('\u{FFFD}', consumed, true);
+        }
+        rval = (rval << 6) + i64::from(c);
+        consumed += 1;
+        got += 1;
     }
+    const OFFSETS: [i64; 4] = [0, 0x3080, 0xE2080, 0x3C82080];
+    rval -= OFFSETS[usize::from(extra)];
+    if !(0..=0x10FFFF).contains(&rval) {
+        return ('\u{FFFD}', consumed, true);
+    }
+    let ch = u32::try_from(rval)
+        .ok()
+        .and_then(char::from_u32)
+        .unwrap_or('\u{FFFD}');
+    (ch, consumed, false)
 }
 
 // PORT STATUS: confidence=high todos=0 spec=spec/lexer.allium
