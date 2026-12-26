@@ -1134,6 +1134,12 @@ fn scan_name(
         }
 
         // `cur_cs:=single_base+buffer[loc]; incr(loc)` (tex.web:7430).
+        // XeTeX stores strings as UTF-16: a character above the BMP needs a
+        // surrogate pair, so `get_next` looks it up as a multiletter name
+        // instead (xetex.web:8683-8689).
+        if unicode && u32::from(first) > 0xFFFF {
+            return (Name::Multi(buf[start..start + first_len].to_vec()), k, state);
+        }
         return (Name::Single(u32::from(first)), k, state);
     }
 }
@@ -1189,7 +1195,7 @@ fn decode_at_ex(
             return ('\u{FFFD}', consumed, true);
         }
         let c = buf[pos];
-        if c < 0x80 || c >= 0xC0 {
+        if !(0x80..0xC0).contains(&c) {
             return ('\u{FFFD}', consumed, true);
         }
         rval = (rval << 6) + i64::from(c);

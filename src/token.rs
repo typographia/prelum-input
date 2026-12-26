@@ -116,10 +116,12 @@ pub enum NameKind {
 /// input as one character — `\a`, `\~`, `\ ` — is `single_base+c`
 /// (`tex.web:7430`); a name of two or more letters is hashed by `id_lookup`
 /// (`tex.web:7470`); and an active character is `active_base+c`
-/// (`tex.web:7436`).  None of the three collide, and `\csname` can only create
-/// hashed names, so `\csname a\endcsname` is **not** `\a` and `\ifx` must be
-/// able to tell.  Merging them would silently change the meaning of every
-/// such test, which is why `intern_single` and `intern_active` are separate.
+/// (`tex.web:7436`).  `\csname` follows the same rule for a one-character
+/// name (`tex.web:7783`), so `\csname a\endcsname` **is** `\a`; an active
+/// character still gets its own namespace because `\csname ~\endcsname` is
+/// the control symbol, not the active `~`.  XeTeX keeps one single-character
+/// slot per BMP scalar; a scalar above the BMP needs two UTF-16 units, so it
+/// is hashed like a multiletter name (xetex.web:8683-8689).
 pub struct Interner {
     names: Vec<Rc<[u8]>>,
     /// The single-character namespace for 0..=255, and the sparse one above
@@ -271,8 +273,15 @@ impl Interner {
     pub fn intern_text(&mut self, name: &[u8], unicode: bool) -> Cs {
         if unicode {
             if let Some(code) = name_code(name) {
-                return self.intern_single(code);
+                // One UTF-16 unit: the single-character namespace.  A
+                // non-BMP scalar is two units and XeTeX hashes it.
+                return if code <= 0xFFFF {
+                    self.intern_single(code)
+                } else {
+                    self.intern_multi(name)
+                };
             }
+            return self.intern_multi(name);
         }
         self.intern(name)
     }
