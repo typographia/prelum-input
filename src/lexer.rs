@@ -955,33 +955,19 @@ impl Lexer {
     }
 
     /// `<If this sup_mark starts an expanded character...@>`
-    /// (`tex.web:7377`): `^^` plus one or two characters after `ch`, read
-    /// from the raw line without rewriting it.  `None` leaves `^` as an
-    /// ordinary superscript character.
+    /// (`tex.web:7377`, `xetex.web:8612`): `^^` plus one or two characters
+    /// after `ch`, or up to six carets with the same number of hex digits
+    /// under a Unicode personality, read from the raw line without rewriting
+    /// it.  `None` leaves `^` as an ordinary superscript character.
     fn caret_reduce(&mut self, ch: char) -> Option<char> {
         let cur = u8::try_from(u32::from(ch)).ok()?;
+        let unicode = self.personality.is_unicode();
         let Level::File(lv) = self.levels.last_mut()? else {
             return None;
         };
-        let loc = lv.loc;
-        if loc + 1 >= lv.limit || lv.buf[loc] != cur {
-            return None;
-        }
-        let c = lv.buf[loc + 1];
-        if c >= 0x80 {
-            return None;
-        }
-        let mut at = loc + 2;
-        let mut reduced = if c < 0x40 { c + 0x40 } else { c - 0x40 };
-        if is_hex(c) && at < lv.limit {
-            let cc = lv.buf[at];
-            if is_hex(cc) {
-                at += 1;
-                reduced = hex_value(c) * 16 + hex_value(cc);
-            }
-        }
+        let (reduced, at) = parse_caret_code(&lv.buf, lv.loc, lv.limit, cur, unicode)?;
         lv.loc = at;
-        Some(char::from(reduced))
+        Some(reduced)
     }
 
     fn scan_control_sequence(&mut self, at: usize) -> Token {
@@ -1041,12 +1027,81 @@ fn hex_value(b: u8) -> u8 {
     }
 }
 
+/// Parse an expanded character after a superscript mark at `loc - 1`.
+///
+/// `loc` is the byte after the first caret (the second caret), and `limit`
+/// is one past the last byte of the line including its endline.  Under the
+/// TeX82/pdflatex rule only `^^X` and `^^XY` exist; XeTeX (and LuaTeX's
+/// Unicode input) also accepts `^^^...` up to `^^^^^^` followed by the same
+/// number of hex digits (`xetex.web:8612`).  Returns the character and the
+/// index just after the consumed bytes.
+fn parse_caret_code(
+    buf: &[u8],
+    loc: usize,
+    limit: usize,
+    cur: u8,
+    unicode: bool,
+) -> Option<(char, usize)> {
+    if loc + 1 >= limit || buf[loc] != cur {
+        return None;
+    }
+    if !unicode {
+        let c = buf[loc + 1];
+        if c >= 0x80 {
+            return None;
+        }
+        let mut at = loc + 2;
+        let mut reduced = if c < 0x40 { c + 0x40 } else { c - 0x40 };
+        if is_hex(c) && at < limit {
+            let cc = buf[at];
+            if is_hex(cc) {
+                at += 1;
+                reduced = hex_value(c) * 16 + hex_value(cc);
+            }
+        }
+        return Some((char::from(reduced), at));
+    }
+    let mut carets = 2usize;
+    while carets < 6 {
+        let next = loc + carets - 1;
+        if next < limit && buf[next] == cur {
+            carets += 1;
+        } else {
+            break;
+        }
+    }
+    let hex_start = loc + carets - 1;
+    if hex_start + carets <= limit {
+        let mut value = 0u32;
+        let mut all_hex = true;
+        for i in 0..carets {
+            let b = buf[hex_start + i];
+            if !is_hex(b) {
+                all_hex = false;
+                break;
+            }
+            value = value * 16 + u32::from(hex_value(b));
+        }
+        if all_hex && value <= 0x10_FFFF {
+            if let Some(ch) = char::from_u32(value) {
+                return Some((ch, hex_start + carets));
+            }
+        }
+    }
+    let c = buf[loc + 1];
+    if c >= 0x80 {
+        return None;
+    }
+    let reduced = if c < 0x40 { c + 0x40 } else { c - 0x40 };
+    Some((char::from(reduced), loc + 2))
+}
+
 /// `<If an expanded code is present, reduce it>` (`tex.web:7444`).
 ///
 /// `cur` is `buffer[k-1]`, the character just digested, and `k` points one
-/// past it.  If `cur` is a caret and `buffer[k]` is another, the pair — plus a
-/// third character when it is hex — is replaced by one character at `k-1`, and
-/// the rest of the line shifts left.
+/// past it.  If `cur` is a caret and `buffer[k]` is another, the pair — plus
+/// its digits — is replaced by one character at `k-1`, and the rest of the
+/// line shifts left.
 ///
 /// Returns `true` when the buffer was rewritten, which means the caller must
 /// re-digest from the top: the reduced character may itself be a caret, a
@@ -1057,28 +1112,26 @@ fn reduce_at(
     k: usize,
     cur: u8,
     catcodes: &CatcodeTable,
+    unicode: bool,
 ) -> bool {
-    // TeX: `if buffer[k]=cur_chr then if cat=sup_mark then if k<limit`.  `k<limit`
-    // in TeX's indexing is `k+1<limit` in ours.
-    if catcodes.get(u32::from(cur)) != Catcode::Superscript || k + 1 >= *limit || buf[k] != cur {
+    // TeX: `if buffer[k]=cur_chr then if cat=sup_mark then if k<limit`.
+    if catcodes.get(u32::from(cur)) != Catcode::Superscript || k >= *limit || buf[k] != cur {
         return false;
     }
-    let c = buf[k + 1];
-    if c >= 0x80 {
+    let Some((reduced, end)) = parse_caret_code(buf, k, *limit, cur, unicode) else {
         return false;
-    }
-    let mut d = 2;
-    let mut reduced = if c < 0x40 { c + 0x40 } else { c - 0x40 };
-    if is_hex(c) && k + 2 < *limit {
-        let cc = buf[k + 2];
-        if is_hex(cc) {
-            d = 3;
-            reduced = hex_value(c) * 16 + hex_value(cc);
-        }
-    }
-    buf[k - 1] = reduced;
-    buf.drain(k..k + d);
-    *limit -= d;
+    };
+    let mut encoded = [0u8; 4];
+    let bytes: &[u8] = if unicode {
+        reduced.encode_utf8(&mut encoded).as_bytes()
+    } else {
+        encoded[0] = u32::from(reduced) as u8;
+        &encoded[..1]
+    };
+    let start = k - 1;
+    let consumed = end - start;
+    buf.splice(start..end, bytes.iter().copied());
+    *limit = *limit + bytes.len() - consumed;
     true
 }
 
@@ -1127,7 +1180,7 @@ fn scan_name(
                 }
             }
             if let Ok(byte) = u8::try_from(u32::from(cur)) {
-                if reduce_at(buf, limit, k, byte, catcodes) {
+                if reduce_at(buf, limit, k, byte, catcodes, unicode) {
                     continue;
                 }
             }
@@ -1140,7 +1193,7 @@ fn scan_name(
                 return (Name::Multi(buf[start..k].to_vec()), k, state);
             }
         } else if let Ok(byte) = u8::try_from(u32::from(first)) {
-            if reduce_at(buf, limit, k, byte, catcodes) {
+            if reduce_at(buf, limit, k, byte, catcodes, unicode) {
                 continue;
             }
         }

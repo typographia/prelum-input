@@ -11,7 +11,7 @@
 //! before end-of-input.
 
 use prelum_input::{
-    BytesSource, Catcode, CatcodeTable, ContextFrame, Cs, FileEvent, Lexer, Source, SourceId, SourceSpan, State, Token,
+    BytesSource, Catcode, CatcodeTable, ContextFrame, Cs, FileEvent, Lexer, Personality, Source, SourceId, SourceSpan, State, Token,
 };
 
 /// A space token.  Rendered as U+2423 so that it is visible in a diff.
@@ -639,6 +639,45 @@ fn caret_uses_the_endline_character() {
 #[test]
 fn caret_without_a_second_caret_is_ordinary() {
     assert_eq!(toks("a^b"), ["a", "^", "b", SP]);
+}
+
+fn unicode_toks(src: &str) -> Vec<String> {
+    let mut lx = Lexer::with_personality(Personality::XeTeX, CatcodeTable::plain());
+    lx.push(Box::new(BytesSource::new("test", src.as_bytes().to_vec())));
+    let mut out = Vec::new();
+    while let Some(t) = lx.next_token() {
+        out.push(render(&lx, t));
+    }
+    out
+}
+
+#[test]
+fn xetex_caret_reduces_four_and_six_digits() {
+    // Unicode math writes U+2032 as `^^^^2032` and accepts 3..6 matching
+    // carets and hex digits (xetex.web:8612); pdftex stays two-caret only.
+    assert_eq!(unicode_toks("^^^^2032"), ["\u{2032}", SP]);
+    assert_eq!(unicode_toks("^^^^0041"), ["A", SP]);
+    assert_eq!(unicode_toks("^^^041"), ["A", SP]);
+    assert_eq!(unicode_toks("^^^^^^000041"), ["A", SP]);
+    assert_eq!(unicode_toks("\\^^^^2032"), ["\\\u{2032}", SP]);
+}
+
+#[test]
+fn pdftex_caret_keeps_its_two_caret_rule() {
+    // Under pdftex four carets are still the `^^X` pair followed by two
+    // ordinary characters; only `^^` + one or two hex digits reduces.
+    assert_eq!(toks("^^^^41"), ["\u{1e}", "^", "4", "1", SP]);
+}
+
+#[test]
+fn pdftex_caret_writes_one_high_byte() {
+    // `^^9e` in an eight-bit engine is the single byte 0x9E, not its UTF-8
+    // encoding (latex.ltx's `\uccode`\^^9e=`\^^d0` depends on it).
+    let (tokens, lx) = lex("\\^^9e");
+    let Some(Token::Cs(cs)) = tokens.first() else {
+        panic!("expected a control sequence");
+    };
+    assert_eq!(lx.interner().name(*cs), [0x9e]);
 }
 
 // ----------------------------------------------------------------
