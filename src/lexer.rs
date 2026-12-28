@@ -46,12 +46,13 @@ struct FileLevel {
     /// (`tex.web:6892`), which `\inputlineno` reports.  It is 1 while the
     /// first line is being read.
     line: u32,
-    /// `force_eof`: `\endinput` was read, so the file ends at the next
-    /// line boundary instead of at the next `read_line` (`tex.web:7557`).
-    force_eof: bool,
     /// The current line is a tracked source's synthetic end-of-input marker.
     synthetic_eof: bool,
     id: SourceId,
+    /// The state to restore when this file is popped: TeX's `cur_input`
+    /// record holds `state` with `loc` and `limit`, so `pop_input` puts the
+    /// enclosing file's state back (tex.web:6946, 7072).
+    saved_state: State,
 }
 
 struct TokenLevel {
@@ -173,6 +174,10 @@ pub struct Lexer {
     eof_sentinel: Cs,
     span: SourceSpan,
     endlinechar: Option<u8>,
+    /// `force_eof` (tex.web:7557): `\endinput` was read.  It is global in
+    /// TeX, not stored per file, so a flag set while a file name is being
+    /// scanned ends the newly opened file after its first line.
+    force_eof: bool,
     next_id: u32,
     /// How this run reads bytes: one character per byte, or UTF-8
     /// (docs/12-opentype-and-xetex.md section 3).  Fixed at construction.
@@ -217,6 +222,7 @@ impl Lexer {
             span: SourceSpan::SYNTHETIC,
             // \endlinechar defaults to 13 (tex.web:4900).
             endlinechar: Some(13),
+            force_eof: false,
             next_id: 0,
             personality,
             file_events: Vec::new(),
@@ -248,9 +254,9 @@ impl Lexer {
             limit: 0,
             line_start: 0,
             line: 0,
-            force_eof: false,
             synthetic_eof: false,
             id,
+            saved_state: self.state,
         }));
     }
 
@@ -378,12 +384,7 @@ impl Lexer {
     /// line boundary.  A token list above it is not affected — TeX's flag is
     /// on the file, so the rest of the macro and of the line still run.
     pub fn end_input(&mut self) {
-        for level in self.levels.iter_mut().rev() {
-            if let Level::File(lv) = level {
-                lv.force_eof = true;
-                return;
-            }
-        }
+        self.force_eof = true;
     }
 
     /// Push a token list — a macro body, or a token put back by
@@ -858,13 +859,16 @@ impl Lexer {
         let endlinechar = self.endlinechar;
         let unicode = self.personality.is_unicode();
         let mut warnings = Vec::new();
+        let force_eof = self.force_eof;
         let result = {
             let Some(lv) = self.file_mut() else {
                 return false;
             };
             // `\endinput` ends the file here, not where the bytes run out: the
-            // rest of the line it was on is still read (tex.web:7557).
-            if lv.force_eof {
+            // rest of the line it was on is still read (tex.web:7557).  The
+            // flag is global and checked only after the first line of a file
+            // has been read, matching `start_input`'s direct first `input_ln`.
+            if lv.line > 0 && force_eof {
                 None
             } else {
                 match lv.source.read_line(&mut lv.buf) {
@@ -919,10 +923,16 @@ impl Lexer {
                 true
             }
             Some(false) => {
+                if force_eof {
+                    self.force_eof = false;
+                }
                 self.pop_file();
                 false
             }
             None => {
+                if force_eof {
+                    self.force_eof = false;
+                }
                 self.pop_file();
                 false
             }
@@ -936,7 +946,9 @@ impl Lexer {
             Some(Level::File(lv)) if lv.source.is_file() => Some(lv.id),
             _ => None,
         };
-        self.levels.pop();
+        if let Some(Level::File(lv)) = self.levels.pop() {
+            self.state = lv.saved_state;
+        }
         if let Some(id) = traced {
             self.file_events.push(FileEvent::Close { id });
         }
