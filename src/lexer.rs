@@ -590,6 +590,18 @@ impl Lexer {
         all.into_iter().collect()
     }
 
+    /// The numbers of the catcode tables that exist, the active one
+    /// included, in ascending order.  Cheap: no table is copied.
+    #[must_use]
+    pub fn catcode_table_numbers(&self) -> Vec<u16> {
+        let mut numbers: Vec<u16> = self.tables.keys().copied().collect();
+        if !self.tables.contains_key(&self.table) {
+            numbers.push(self.table);
+            numbers.sort_unstable();
+        }
+        numbers
+    }
+
     /// Put a format's tables back and make `active` the table in force.
     pub fn restore_catcode_tables(
         &mut self,
