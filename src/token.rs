@@ -302,6 +302,20 @@ impl Interner {
         cs
     }
 
+    /// The control sequence already interned under `name` in the single
+    /// character namespace, if any.
+    #[must_use]
+    pub fn lookup_single(&self, ch: u32) -> Option<Cs> {
+        self.single_slot(ch)
+    }
+
+    /// The control sequence already interned under `name` in the hashed
+    /// namespace, if any.
+    #[must_use]
+    pub fn lookup_multi(&self, name: &[u8]) -> Option<Cs> {
+        self.multi.get(name).copied()
+    }
+
     /// The name of `cs`, or the empty string for `Cs::NULL`.
     #[must_use]
     pub fn name(&self, cs: Cs) -> &[u8] {

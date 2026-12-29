@@ -562,10 +562,48 @@ impl Lexer {
         self.endlinechar = ch;
     }
 
+    /// The catcode table numbered `number`, or `None` when it was never
+    /// created.  The active table is returned through `catcodes` so edits
+    /// made in place are visible.
+    #[must_use]
+    pub fn catcodes_of(&self, number: u16) -> Option<&CatcodeTable> {
+        if number == self.table {
+            Some(&self.catcodes)
+        } else {
+            self.tables.get(&number)
+        }
+    }
+
     /// The number of the category-code table in force.
     #[must_use]
     pub fn catcode_table(&self) -> u16 {
         self.table
+    }
+
+    /// Every catcode table with its number, the active one included with
+    /// its current contents.  Formats save all of them: LuaTeX's
+    /// `\catcodetable` switching has to survive a dump.
+    #[must_use]
+    pub fn catcode_tables(&self) -> Vec<(u16, CatcodeTable)> {
+        let mut all = self.tables.clone();
+        all.insert(self.table, self.catcodes.clone());
+        all.into_iter().collect()
+    }
+
+    /// Put a format's tables back and make `active` the table in force.
+    pub fn restore_catcode_tables(
+        &mut self,
+        active: u16,
+        tables: Vec<(u16, CatcodeTable)>,
+    ) -> bool {
+        let map: BTreeMap<u16, CatcodeTable> = tables.into_iter().collect();
+        let Some(catcodes) = map.get(&active).cloned() else {
+            return false;
+        };
+        self.catcodes = catcodes;
+        self.tables = map;
+        self.table = active;
+        true
     }
 
     /// Switch to table `number` (LuaTeX's `\catcodetable`), storing the
