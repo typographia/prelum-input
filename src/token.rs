@@ -313,6 +313,13 @@ impl Interner {
     /// The namespace is reported rather than recomputed from the length
     /// because a loader may restore a name into any one of them, and a name
     /// that was hashed stays hashed when it is read back.
+    /// A shared handle to one name, for callers that snapshot the table
+    /// without copying its bytes.
+    #[must_use]
+    pub fn name_shared(&self, cs: Cs) -> Option<Rc<[u8]>> {
+        self.names.get(cs.index() as usize).cloned()
+    }
+
     pub fn names(&self) -> impl Iterator<Item = (Cs, &[u8], NameKind)> + '_ {
         self.names.iter().enumerate().map(move |(i, name)| {
             let cs = Cs(i as u32);
